@@ -575,3 +575,13 @@ def test_self_connection_reason_caching():
     # Invalidate self addresses flushes the LRU cache
     invalidate_self_addresses()
     assert self_connection_reason.cache_info().currsize == 0
+
+
+def test_is_self_device_recognizes_coap_and_protocol_prefixes():
+    """is_self_device matches both dot- and dash-formatted loopback/self device IDs."""
+    from core.upstream_resolver import is_self_device  # noqa: PLC0415
+
+    assert is_self_device("coap-127.0.0.1") is True
+    assert is_self_device("coap-127-0-0-1") is True
+    assert is_self_device("ws-127-0-0-1") is True
+    assert is_self_device("coap-192.0.2.10") is False

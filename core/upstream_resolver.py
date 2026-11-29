@@ -279,11 +279,12 @@ def is_self_device(device_id: str | None) -> bool:
     if is_self_address(normalized):
         return True
 
-    # Check if formatted as "<prefix>-<ip-with-hyphens>" from device_id_from_ip
-    for prefix in ("ip", "tls", "ws", "h2", "raw", "matter"):
+    # Check if formatted as "<prefix>-<ip-with-hyphens>" (or dots) from device_id_from_ip
+    for prefix in ("ip", "tls", "ws", "h2", "raw", "matter", "coap"):
         prefix_dash = f"{prefix}-"
         if normalized.startswith(prefix_dash):
-            candidate = normalized[len(prefix_dash) :].replace("-", ".")
+            rest = normalized[len(prefix_dash) :]
+            candidate = rest if ("." in rest or ":" in rest) else rest.replace("-", ".")
             if is_self_address(candidate):
                 return True
 

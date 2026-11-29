@@ -154,7 +154,7 @@ async def test_coap_mitm_auto_upstream_from_uri_host(
 
     async def mock_resolve_upstream(hostname: str) -> list[str]:
         if hostname == "coap.cloud-vendor.org":
-            return ["198.51.100.42"]
+            return ["93.184.216.34"]
         return []
 
     monkeypatch.setattr(
@@ -193,3 +193,36 @@ async def test_coap_mitm_auto_upstream_from_uri_host(
     assert len(mock_client_ctx.sent_messages) == 1
     assert mock_client_ctx.sent_messages[0].opt.uri_host == "coap.cloud-vendor.org"
     assert mock_client_ctx.sent_messages[0].opt.uri_path == ("device", "state")
+
+
+@pytest.mark.asyncio
+async def test_coap_mitm_auto_upstream_ssrf_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Auto-upstream refuses private/metadata IP literals or domains resolving to blocked IPs."""
+
+    async def mock_resolve(host: str) -> list[str]:  # noqa: ARG001
+        return ["10.0.0.1"]
+
+    monkeypatch.setattr("core.protocol_servers.coap_server.resolve_upstream", mock_resolve)
+
+    cfg = CoAPServerConfig(
+        host="127.0.0.1",
+        port=0,
+        enabled=True,
+        upstream_url=None,
+        auto_upstream=True,
+    )
+    plugin = CoAPServerPlugin(cfg)
+
+    target_domain = await plugin._resolve_upstream_coap_target(  # noqa: SLF001
+        _coap_msg(GET, "status", uri_host="internal.vendor.com"),
+        "status",
+        {},
+    )
+    assert target_domain is None
+
+    target_metadata = await plugin._resolve_upstream_coap_target(  # noqa: SLF001
+        _coap_msg(GET, "latest", uri_host="169.254.169.254"),
+        "latest",
+        {},
+    )
+    assert target_metadata is None

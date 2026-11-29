@@ -5,7 +5,7 @@ Sniffer routes — import HAR, PCAP, and PCAPNG captures into device buffers.
 from __future__ import annotations
 
 import logging
-import sys
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, Request, UploadFile
@@ -20,16 +20,18 @@ router = APIRouter(tags=["sniffer"])
 
 
 def _server() -> Any:
-    return sys.modules.get("core.server")
+    from core import server  # noqa: PLC0415 - lazy import avoids a cycle with core.server
+
+    return server
 
 
 async def _extract_content(
     request: Request,
     file: UploadFile | None,
 ) -> tuple[bytes, str | None]:
-    """Extract content bytes and filename from upload file or request body."""
+    """Extract content bytes and safe basename from upload file or request body."""
     if file is not None and file.filename:
-        file_name = sanitize_filename_component(file.filename)
+        file_name = Path(file.filename).name or None
         content = await file.read()
         return content, file_name
 
@@ -41,7 +43,7 @@ async def _extract_content(
         if len(parts) > 1:
             raw_filename = parts[1].split(";")[0].strip("\"'; ")
             if raw_filename:
-                body_filename = sanitize_filename_component(raw_filename)
+                body_filename = Path(raw_filename).name or None
     return content, body_filename
 
 
@@ -56,7 +58,10 @@ async def import_sniffer_capture(  # noqa: C901
     if not server_mod or not getattr(server_mod, "db_manager", None):
         return JSONResponse(status_code=503, content={"error": "Database service not ready"})
 
-    safe_device_id = sanitize_filename_component(device_id)
+    try:
+        safe_device_id = sanitize_filename_component(device_id)
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "Invalid device_id"})
     content, filename = await _extract_content(request, file)
 
     if not content:

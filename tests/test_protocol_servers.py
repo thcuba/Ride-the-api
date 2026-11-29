@@ -251,3 +251,34 @@ async def test_reconcile_config_starts_newly_enabled_and_stops_disabled():
     status = await mgr.get_all_status()
     assert len(status) == 1
     assert status[0]["running"] is False
+
+
+@pytest.mark.asyncio
+async def test_protocol_server_config_route_masks_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET /api/protocol-servers/{name}/config must mask password/secret fields."""
+    from core.config import SECRET_MASK  # noqa: PLC0415
+    from core.routes.protocols import protocol_server_config  # noqa: PLC0415
+
+    mgr = ProtocolServerManager(ProtocolServersConfig())
+    mgr.register_plugin(
+        MQTTServerPlugin(
+            MQTTServerConfig(
+                host="127.0.0.1",
+                port=1883,
+                upstream_host="broker.vendor.com",
+                upstream_username="device-user",
+                upstream_password="super-secret-password",  # noqa: S106
+            )
+        )
+    )
+    monkeypatch.setattr(
+        "core.routes.protocols.get_protocol_server_manager",
+        lambda: mgr,
+    )
+
+    resp = await protocol_server_config("mqtt")
+    assert resp["name"] == "mqtt"
+    assert resp["config"]["upstream_username"] == "device-user"
+    assert resp["config"]["upstream_password"] == SECRET_MASK

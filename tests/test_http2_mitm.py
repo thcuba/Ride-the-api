@@ -158,3 +158,34 @@ async def test_http2_mitm_auto_upstream_loopback_refused() -> None:
             assert resp.status_code == 502  # noqa: PLR2004
     finally:
         await mitm_server.stop()
+
+
+@pytest.mark.asyncio
+async def test_http2_mitm_auto_upstream_ssrf_blocked() -> None:
+    """Auto-upstream refuses private and metadata IPs in authority/Host header."""
+
+    async def mitm_handler(_request) -> dict:  # noqa: ANN001
+        return {"action": "forward", "correlation_key": "ssrf-check"}
+
+    mitm_config = HTTP2ServerConfig(
+        host="127.0.0.1",
+        cleartext_port=0,
+        enabled=True,
+        auto_upstream=True,
+    )
+    mitm_server = HTTP2ServerPlugin(mitm_config, handler=mitm_handler)
+    await mitm_server.start()
+    assert mitm_server._server is not None  # noqa: SLF001
+    mitm_port = mitm_server._server.sockets[0].getsockname()[1]  # noqa: SLF001
+
+    try:
+        async with httpx.AsyncClient(
+            http1=False, http2=True, base_url=f"http://127.0.0.1:{mitm_port}", timeout=5
+        ) as client:
+            resp = await client.get(
+                "/latest/meta-data/",
+                headers={"host": "169.254.169.254"},
+            )
+            assert resp.status_code == 502  # noqa: PLR2004
+    finally:
+        await mitm_server.stop()

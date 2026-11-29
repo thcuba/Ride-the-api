@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import ipaddress
 import json
 import logging
 import sys
@@ -46,6 +47,8 @@ from core.protocol_servers import (
     encode_reply,
 )
 from core.upstream_resolver import (
+    filter_safe_ips,
+    is_blocked_ip,
     is_loopback_ip,
     is_self_address,
     resolve_upstream,
@@ -77,6 +80,19 @@ def _get_default_response_handler() -> Callable | None:
         return None
     else:
         return cast("Callable | None", getattr(core.proxy, "handle_protocol_response", None))
+
+
+def _get_default_failure_handler() -> Callable | None:
+    """Retrieve default protocol failure handler from server or proxy package."""
+    server = sys.modules.get("core.server")
+    if server and hasattr(server, "handle_protocol_failure"):
+        return cast("Callable | None", getattr(server, "handle_protocol_failure"))
+    try:
+        import core.proxy  # noqa: PLC0415
+    except ImportError:
+        return None
+    else:
+        return cast("Callable | None", getattr(core.proxy, "handle_protocol_failure", None))
 
 
 def _parse_http2_payload(payload_bytes: bytes | None, content_type: str | None = None) -> Any:  # noqa: ANN401, ARG001
@@ -111,6 +127,17 @@ class HTTP2ServerPlugin(ProtocolServerPlugin):
         self.response_handler = response_handler
         self._server: asyncio.AbstractServer | None = None
 
+    @staticmethod
+    def _is_unsafe_host_literal(host: str) -> bool:
+        """Return True if ``host`` is a loopback, self, or blocked IP literal."""
+        if is_loopback_ip(host) or is_self_address(host):
+            return True
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return is_blocked_ip(host)
+
     async def _resolve_upstream_h2_target(
         self, headers: dict[str, str], path: str, scheme: str
     ) -> str | None:
@@ -132,26 +159,24 @@ class HTTP2ServerPlugin(ProtocolServerPlugin):
         parsed_host = parsed_host.strip("[]")
 
         # SSRF and loopback recursion guard
-        if is_loopback_ip(parsed_host) or is_self_address(parsed_host):
-            logger.warning(
-                "HTTP/2 auto-upstream refused loopback/self-address authority: %s", authority
-            )
+        if self._is_unsafe_host_literal(parsed_host):
+            logger.warning("HTTP/2 auto-upstream refused unsafe authority: %s", authority)
             return None
 
         try:
             resolved_ips = await resolve_upstream(parsed_host)
-            for ip in resolved_ips:
-                if is_loopback_ip(ip) or is_self_address(ip):
-                    logger.warning(
-                        "HTTP/2 auto-upstream refused authority %s resolving to self/loopback: %s",
-                        parsed_host,
-                        ip,
-                    )
-                    return None
         except Exception as exc:
             logger.debug(
                 "DNS resolution check for HTTP/2 authority %s failed: %s", parsed_host, exc
             )
+            resolved_ips = []
+
+        if not filter_safe_ips(resolved_ips):
+            logger.warning(
+                "HTTP/2 auto-upstream refused authority %s (no safe resolved IPs)",
+                parsed_host,
+            )
+            return None
 
         subpath = path if path.startswith("/") else f"/{path}"
         port_part = f":{parsed_port}" if sep and parsed_port else ""
@@ -409,6 +434,12 @@ class HTTP2ServerPlugin(ProtocolServerPlugin):
                         upstream_url,
                         exc,
                     )
+                    fail_handler = _get_default_failure_handler()
+                    if fail_handler and result.get("correlation_key"):
+                        with contextlib.suppress(Exception):
+                            res = fail_handler(result, count_as_error=False)
+                            if inspect.isawaitable(res):
+                                await res
                     conn.send_headers(stream_id, [(":status", "502")], end_stream=True)
                 return
 
