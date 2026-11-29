@@ -134,3 +134,49 @@ async def test_mqtt_mitm_self_loop_refused() -> None:
 
     # Bridge refused to connect to self port
     assert plugin._upstream_client is None
+
+
+@pytest.mark.asyncio
+async def test_mqtt_mitm_matched_downlink_preserves_learning_context() -> None:
+    """Matched downlink reuses the pending forward's correlation_key and _learning_context."""
+    config = MQTTServerConfig(
+        host="127.0.0.1",
+        port=1883,
+        upstream_host="cloud.iot-vendor.com",
+    )
+    correlated: list[dict] = []
+
+    def mock_response_handler(result, resp_body, status_code=200, headers=None) -> None:  # noqa: ANN001, ARG001
+        correlated.append(result)
+
+    forward_result = {
+        "action": "forward",
+        "correlation_key": "mqtt-real-corr-99",
+        "_learning_context": {
+            "device_id": "mqtt-sensor1",
+            "vendor": "tuya",
+            "protocol": "mqtt",
+        },
+    }
+    handler = AsyncMock(return_value=forward_result)
+    plugin = MQTTServerPlugin(config, handler=handler, response_handler=mock_response_handler)
+    plugin._upstream_client = MagicMock()  # noqa: SLF001
+    plugin._forward_client = MagicMock()  # noqa: SLF001
+
+    await plugin.handle_message(
+        client_id="mqtt-sensor1",
+        topic="sensor1/cmd",
+        payload=b'{"get": "state"}',
+        qos=1,
+        retain=False,
+    )
+    await plugin._handle_upstream_downlink(  # noqa: SLF001
+        topic="sensor1/ack",
+        payload=b'{"state": "on"}',
+        qos=1,
+        retain=False,
+    )
+
+    assert len(correlated) == 1
+    assert correlated[0]["correlation_key"] == "mqtt-real-corr-99"
+    assert correlated[0]["_learning_context"]["vendor"] == "tuya"

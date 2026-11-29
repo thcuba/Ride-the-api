@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
+from core.config import mask_secrets
 from core.protocol_servers import get_protocol_server_manager
 
 logger = logging.getLogger(__name__)
@@ -76,4 +77,4 @@ async def protocol_server_config(name: str) -> Any:
         return JSONResponse(status_code=404, content={"error": f"Server '{name}' not found"})
     cfg = plugin.config
     config_dict = cfg.model_dump() if hasattr(cfg, "model_dump") else vars(cfg)
-    return {"name": name, "config": config_dict}
+    return {"name": name, "config": mask_secrets(config_dict)}

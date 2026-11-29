@@ -432,6 +432,7 @@ async def _start_dns_and_config_watch(config: Config) -> None:
         dns_interceptor.query_recorder = dns_recorder
     logger.info("DNS discovery logging is on (batched every %.0fs)", dns_recorder.flush_interval_s)
 
+    _apply_config(config)
     config_manager.register_callback(_apply_dns_settings)
     config_manager.register_callback(_apply_config)
     config_manager.start_watching()

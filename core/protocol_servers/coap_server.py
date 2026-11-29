@@ -51,12 +51,28 @@ from core.protocol_servers import (
     encode_reply,
 )
 from core.upstream_resolver import (
+    filter_safe_ips,
+    is_blocked_ip,
     is_loopback_ip,
     is_self_address,
     resolve_upstream,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _get_default_failure_handler() -> Callable | None:
+    """Retrieve default protocol failure handler from server or proxy package."""
+    server = sys.modules.get("core.server")
+    if server and hasattr(server, "handle_protocol_failure"):
+        return cast("Callable | None", getattr(server, "handle_protocol_failure"))
+    try:
+        from core.proxy.handler import handle_protocol_failure  # noqa: PLC0415
+    except ImportError:
+        return None
+    else:
+        return cast("Callable | None", handle_protocol_failure)
+
 
 _WELL_KNOWN_CORE = (".well-known", "core")
 
@@ -213,10 +229,20 @@ class CoAPServerPlugin(ProtocolServerPlugin):
                 return None
 
             try:
+                ipaddress.ip_address(raw_host.strip("[]"))
+            except ValueError:
+                pass
+            else:
+                if is_blocked_ip(raw_host.strip("[]")):
+                    return None
+
+            try:
                 ips = await resolve_upstream(raw_host)
             except Exception:
                 ips = []
-            if not ips:
+            safe_ips = filter_safe_ips(ips)
+            if not safe_ips:
+                logger.debug("CoAP MITM auto_upstream: no safe IPs for %s", raw_host)
                 return None
 
             port = request.opt.uri_port or (
@@ -321,6 +347,12 @@ class CoAPServerPlugin(ProtocolServerPlugin):
                             upstream_uri,
                             e,
                         )
+                        fail_handler = _get_default_failure_handler()
+                        if fail_handler and result.get("correlation_key"):
+                            with contextlib.suppress(Exception):
+                                res = fail_handler(result, count_as_error=False)
+                                if inspect.isawaitable(res):
+                                    await res
                     else:
                         return client_reply
         except Exception:

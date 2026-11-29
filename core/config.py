@@ -925,7 +925,7 @@ class ConfigManager:
                     prefix=f".{self.config_path.name}.",
                     suffix=".tmp",
                 )
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
                     f.write(content)
                     f.flush()
                     os.fsync(f.fileno())

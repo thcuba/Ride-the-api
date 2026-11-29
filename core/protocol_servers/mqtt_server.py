@@ -19,6 +19,7 @@ import logging
 import sys
 import threading
 import time
+from collections import deque
 from typing import TYPE_CHECKING, Any, cast
 
 from adapters.base import InterceptedRequest, ProtocolType
@@ -51,6 +52,9 @@ logger = logging.getLogger(__name__)
 _ALL_INTERFACES = frozenset({"", "0.0.0.0", "::", "[::]"})  # noqa: S104 - we detect it
 #: Budget for the broker's shutdown, as Modbus and WebSocket do (see stop()).
 _STOP_TIMEOUT_S = 5
+_PENDING_TIMEOUT_S = 60.0
+_MAX_PENDING_FORWARDS = 256
+_MAX_ECHO_GUARD = 1024
 
 
 def _get_default_response_handler() -> Callable | None:
@@ -64,6 +68,19 @@ def _get_default_response_handler() -> Callable | None:
         return None
     else:
         return cast("Callable | None", getattr(core.proxy, "handle_protocol_response", None))
+
+
+def _get_default_failure_handler() -> Callable | None:
+    """Retrieve default protocol failure handler from server or proxy package."""
+    server = sys.modules.get("core.server")
+    if server and hasattr(server, "handle_protocol_failure"):
+        return cast("Callable | None", getattr(server, "handle_protocol_failure"))
+    try:
+        import core.proxy  # noqa: PLC0415
+    except ImportError:
+        return None
+    else:
+        return cast("Callable | None", getattr(core.proxy, "handle_protocol_failure", None))
 
 
 def _parse_mqtt_payload(payload: bytes | None) -> Any:  # noqa: ANN401
@@ -124,6 +141,7 @@ class MQTTServerPlugin(ProtocolServerPlugin):
         self._upstream_thread: threading.Thread | None = None
         self._upstream_client: Any = None
         self._downlink_echo_guard: set[tuple[str, bytes]] = set()
+        self._pending_forwards: deque[dict[str, Any]] = deque()
         self._stop_event = threading.Event()
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -231,23 +249,59 @@ class MQTTServerPlugin(ProtocolServerPlugin):
             self._loop,
         )
 
+    async def _prune_pending_forwards(self, now: float) -> None:
+        """Expire stale pending forward records and bound queue size."""
+        fail_handler = _get_default_failure_handler()
+        while (
+            self._pending_forwards
+            and (now - self._pending_forwards[0].get("time", now)) > _PENDING_TIMEOUT_S
+        ):
+            expired = self._pending_forwards.popleft()
+            if fail_handler:
+                with contextlib.suppress(Exception):
+                    res = fail_handler(expired["result"], count_as_error=False)
+                    if inspect.isawaitable(res):
+                        await res
+        while len(self._pending_forwards) >= _MAX_PENDING_FORWARDS:
+            overflow = self._pending_forwards.popleft()
+            if fail_handler:
+                with contextlib.suppress(Exception):
+                    res = fail_handler(overflow["result"], count_as_error=False)
+                    if inspect.isawaitable(res):
+                        await res
+
+    def _pop_pending_forward(self, device_id: str) -> dict[str, Any] | None:
+        """Pop the oldest pending forward matching ``device_id``, if any."""
+        for item in self._pending_forwards:
+            if item.get("device_id") == device_id:
+                self._pending_forwards.remove(item)
+                return cast("dict[str, Any]", item["result"])
+        return None
+
     async def _handle_upstream_downlink(
         self, topic: str, payload: bytes, qos: int, retain: bool
     ) -> None:
         """Handle downlink message from cloud: correlate into pipeline and relay to local broker."""
         device_id = self._device_id_from_topic(topic)
         body = _parse_mqtt_payload(payload)
+        await self._prune_pending_forwards(time.time())
 
         # 1. Correlate into response_handler / learning pipeline
         resp_handler = self.response_handler or _get_default_response_handler()
         if resp_handler:
             try:
-                context = {
+                matched_result = self._pop_pending_forward(device_id)
+                context = matched_result or {
                     "action": "forward",
                     "device_id": device_id,
                     "protocol": "mqtt",
                     "topic": topic,
                     "correlation_key": f"mqtt-{topic}",
+                    "_learning_context": {
+                        "device_id": device_id,
+                        "vendor": "unknown",
+                        "protocol": "mqtt",
+                    },
                 }
                 res = resp_handler(
                     context,
@@ -262,6 +316,8 @@ class MQTTServerPlugin(ProtocolServerPlugin):
 
         # 2. Relay down to local devices via local broker
         if self._forward_client:
+            if len(self._downlink_echo_guard) >= _MAX_ECHO_GUARD:
+                self._downlink_echo_guard.clear()
             self._downlink_echo_guard.add((topic, payload))
             try:
                 self._forward_client.publish(topic, payload, qos=qos, retain=retain)
@@ -328,6 +384,54 @@ class MQTTServerPlugin(ProtocolServerPlugin):
                     return f"mqtt-{part}"
         return "mqtt-unknown"
 
+    async def _discard_pending_forwards(self) -> None:
+        """Discard all pending forward records on shutdown."""
+        if not self._pending_forwards:
+            return
+        fail_handler = _get_default_failure_handler()
+        while self._pending_forwards:
+            pending = self._pending_forwards.popleft()
+            if fail_handler:
+                with contextlib.suppress(Exception):
+                    res = fail_handler(pending["result"], count_as_error=False)
+                    if inspect.isawaitable(res):
+                        await res
+
+    async def _forward_upstream(  # noqa: PLR0913, PLR0917
+        self,
+        client_id: str,
+        topic: str,
+        payload: bytes,
+        qos: int,
+        retain: bool,
+        result: dict[str, Any],
+    ) -> None:
+        """Publish an intercepted MQTT message upstream and track its correlation key."""
+        if self._upstream_client is None:
+            return
+        try:
+            self._upstream_client.publish(topic, payload, qos=qos, retain=retain)
+        except Exception as exc:
+            logger.warning("Failed to publish MQTT message upstream: %s", exc)
+            fail_handler = _get_default_failure_handler()
+            if fail_handler and result.get("correlation_key"):
+                with contextlib.suppress(Exception):
+                    res = fail_handler(result, count_as_error=False)
+                    if inspect.isawaitable(res):
+                        await res
+            return
+        if result.get("correlation_key"):
+            now = time.time()
+            await self._prune_pending_forwards(now)
+            self._pending_forwards.append(
+                {
+                    "device_id": client_id,
+                    "topic": topic,
+                    "result": result,
+                    "time": now,
+                }
+            )
+
     async def stop(self) -> None:
         """Stop the MQTT broker and disconnect all clients."""
         self._stop_event.set()
@@ -339,6 +443,7 @@ class MQTTServerPlugin(ProtocolServerPlugin):
             self._upstream_thread.join(timeout=2)
             self._upstream_thread = None
         self._downlink_echo_guard.clear()
+        await self._discard_pending_forwards()
         if self._forward_client is not None:
             with contextlib.suppress(Exception):
                 self._forward_client.disconnect()
@@ -422,15 +527,8 @@ class MQTTServerPlugin(ProtocolServerPlugin):
             return None
 
         # Forward to upstream cloud in learning mode
-        if (
-            isinstance(result, dict)
-            and result.get("action") == "forward"
-            and self._upstream_client is not None
-        ):
-            try:
-                self._upstream_client.publish(topic, payload, qos=qos, retain=retain)
-            except Exception as exc:
-                logger.warning("Failed to publish MQTT message upstream: %s", exc)
+        if isinstance(result, dict) and result.get("action") == "forward":
+            await self._forward_upstream(client_id, topic, payload, qos, retain, result)
 
         return cast("dict[str, Any] | None", result)
 

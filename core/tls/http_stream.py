@@ -10,6 +10,7 @@ import os
 import ssl
 import sys
 from datetime import UTC, datetime
+from typing import IO
 
 import h11
 
@@ -259,7 +260,7 @@ async def _write_streamed_response(  # noqa: PLR0913, PLR0917
     writer: asyncio.StreamWriter,
     status_code: int,
     headers: dict,
-    body_file,
+    body_file: IO[bytes],
     client_ip: str,
 ) -> None:
     """Announce the real length, then send the body from disk a block at a time.
