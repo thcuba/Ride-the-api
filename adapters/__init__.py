@@ -11,6 +11,7 @@ import threading
 from adapters.base import ProtocolAdapterRegistry, ProtocolDefinition, get_adapter_registry
 from adapters.coap import PROTOCOL_DEFINITION as COAP_DEF
 from adapters.example import PROTOCOL_DEFINITION as EXAMPLE_DEF
+from adapters.jsonmqtt import PROTOCOL_DEFINITION as JSONMQTT_DEF
 from adapters.modbus import PROTOCOL_DEFINITION as MODBUS_DEF
 from adapters.mqtt import PROTOCOL_DEFINITION as MQTT_DEF
 from adapters.shelly import PROTOCOL_DEFINITION as SHELLY_DEF
@@ -29,6 +30,7 @@ STANDARD_PROTOCOL_DEFINITIONS: list[ProtocolDefinition] = [
     ZWAVE_DEF,
     MATTER_DEF,
     MQTT_DEF,
+    JSONMQTT_DEF,
 ]
 
 
