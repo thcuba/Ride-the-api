@@ -1,139 +1,120 @@
-# Multi-stage Dockerfile for Ride the API — Local Cloud Replacement Proxy
-# Supports CPU-only (default) and GPU (NVIDIA) builds
+"""
+Adapters package - Register protocol adapters.
+Supports built-in adapters and community plugins via entry points.
+"""
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# BASE STAGE
-# ═══════════════════════════════════════════════════════════════════════════════
+from __future__ import annotations
 
-FROM python:3.12-slim AS base
+import logging
+import threading
 
-# System dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    g++ \
-    libpq-dev \
-    curl \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+from adapters.base import ProtocolAdapterRegistry, ProtocolDefinition, get_adapter_registry
+from adapters.coap import PROTOCOL_DEFINITION as COAP_DEF
+from adapters.example import PROTOCOL_DEFINITION as EXAMPLE_DEF
+from adapters.modbus import PROTOCOL_DEFINITION as MODBUS_DEF
+from adapters.mqtt import PROTOCOL_DEFINITION as MQTT_DEF
+from adapters.shelly import PROTOCOL_DEFINITION as SHELLY_DEF
+from adapters.thread_matter import PROTOCOL_DEFINITION as MATTER_DEF
+from adapters.zigbee import PROTOCOL_DEFINITION as ZIGBEE_DEF
+from adapters.zwave import PROTOCOL_DEFINITION as ZWAVE_DEF
 
-# Create non-root user
-RUN groupadd -r rideapi && useradd -r -g rideapi -d /app -s /bin/bash rideapi
+logger = logging.getLogger(__name__)
 
-WORKDIR /app
+STANDARD_PROTOCOL_DEFINITIONS: list[ProtocolDefinition] = [
+    EXAMPLE_DEF,
+    COAP_DEF,
+    MODBUS_DEF,
+    SHELLY_DEF,
+    ZIGBEE_DEF,
+    ZWAVE_DEF,
+    MATTER_DEF,
+    MQTT_DEF,
+]
 
-# Copy dependency files
-COPY pyproject.toml ./
 
-# Install Python dependencies
-RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir -e . --no-build-isolation
+def _load_protocol_definition_entry_points(registry: ProtocolAdapterRegistry) -> None:
+    try:
+        from importlib.metadata import entry_points  # noqa: PLC0415
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# GPU STAGE (optional — for NVIDIA GPU inference acceleration)
-# ═══════════════════════════════════════════════════════════════════════════════
+        defs = entry_points(group="ride_the_api.protocols")
+    except Exception:
+        return
 
-FROM base AS gpu
+    for ep in defs:
+        try:
+            target = ep.load()
+            proto_def = (
+                target() if callable(target) and not hasattr(target, "adapter_class") else target
+            )
+            if hasattr(proto_def, "adapter_class") and proto_def.adapter_class:
+                registry.register_definition(proto_def)
+                logger.info("Loaded protocol adapter from protocol entry point: %s", ep.name)
+        except Exception:
+            logger.exception("Failed to load protocol entry point %s for adapters", ep.name)
 
-# Install NVIDIA CUDA toolkit (for TensorRT/ONNX Runtime GPU)
-# Note: Requires nvidia-container-toolkit on host
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    wget \
-    gnupg2 \
-    && wget https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb \
-    && dpkg -i cuda-keyring_1.1-1_all.deb \
-    && apt-get update && apt-get install -y --no-install-recommends \
-    cuda-toolkit-12-4 \
-    && rm -rf /var/lib/apt/lists/* cuda-keyring_1.1-1_all.deb
 
-ENV CUDA_HOME=/usr/local/cuda
-ENV PATH=${CUDA_HOME}/bin:${PATH}
-ENV LD_LIBRARY_PATH=${CUDA_HOME}/lib64:${LD_LIBRARY_PATH}
+def _load_standalone_adapter_entry_points(registry: ProtocolAdapterRegistry) -> None:
+    try:
+        from importlib.metadata import entry_points  # noqa: PLC0415
 
-# Install GPU-enabled packages
-RUN pip install --no-cache-dir \
-    onnxruntime-gpu==1.18.0 \
-    tensorrt==10.0.0
+        eps = entry_points(group="ride_the_api.adapters")
+    except Exception:
+        return
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# PRODUCTION STAGE
-# ═══════════════════════════════════════════════════════════════════════════════
+    for ep in eps:
+        try:
+            if not registry.get_adapter(ep.name):
+                adapter_cls = ep.load()
+                if callable(adapter_cls):
+                    registry.register(adapter_cls(ep.name, {}))
+                    logger.info("Loaded adapter plugin from entry point: %s", ep.name)
+        except Exception:
+            logger.exception("Failed to load adapter entry point %s", ep.name)
 
-FROM python:3.12-slim AS production
 
-# Runtime dependencies only
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq5 \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+def discover_adapter_entry_points(registry: ProtocolAdapterRegistry) -> None:
+    """Discover and register third-party / community adapter plugins via entry points.
 
-# Create non-root user
-RUN groupadd -r rideapi && useradd -r -g rideapi -d /app -s /bin/bash rideapi
+    Supports:
+    - ride_the_api.protocols: unified ProtocolDefinition instances or factories
+    - ride_the_api.adapters: standalone ProtocolAdapter classes or factories
+    """
+    _load_protocol_definition_entry_points(registry)
+    _load_standalone_adapter_entry_points(registry)
 
-WORKDIR /app
 
-# Copy installed packages from base
-COPY --from=base /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=base /usr/local/bin /usr/local/bin
+def register_all_adapters() -> ProtocolAdapterRegistry:
+    """Register all available protocol adapters (built-in and entry-point discovered)."""
+    registry = get_adapter_registry()
 
-# Copy application code
-COPY --chown=rideapi:rideapi . .
+    for proto_def in STANDARD_PROTOCOL_DEFINITIONS:
+        registry.register_definition(proto_def)
 
-# Create data directories
-RUN mkdir -p /app/data/devices /app/data/core /app/models /app/certs /app/logs && \
-    chown -R rideapi:rideapi /app
+    # Discover and register third-party / community adapter plugins
+    discover_adapter_entry_points(registry)
 
-USER rideapi
+    return registry
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8911/health || exit 1
 
-# Expose ports: 8911 proxy/API/health, 8080 optional h2c, 9090 optional metrics
-EXPOSE 8911 8080 9090
+# Auto-register on import
+_adapter_registry = None
+_registry_lock = threading.Lock()
 
-# Entry point
-ENTRYPOINT ["python", "-m", "core.server"]
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# GPU PRODUCTION STAGE
-# ═══════════════════════════════════════════════════════════════════════════════
+def get_registered_registry() -> ProtocolAdapterRegistry:
+    """Get registry with all adapters registered."""
+    global _adapter_registry  # noqa: PLW0603
+    if _adapter_registry is None:
+        with _registry_lock:
+            if _adapter_registry is None:
+                _adapter_registry = register_all_adapters()
+    return _adapter_registry
 
-FROM python:3.12-slim AS production-gpu
 
-# NVIDIA runtime dependencies
-ENV NVIDIA_VISIBLE_DEVICES=all
-ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libpq5 \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-RUN groupadd -r rideapi && useradd -r -g rideapi -d /app -s /bin/bash rideapi
-
-WORKDIR /app
-
-COPY --from=gpu /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=gpu /usr/local/bin /usr/local/bin
-COPY --from=gpu /usr/local/cuda /usr/local/cuda
-
-ENV CUDA_HOME=/usr/local/cuda
-ENV PATH=${CUDA_HOME}/bin:${PATH}
-ENV LD_LIBRARY_PATH=${CUDA_HOME}/lib64:${LD_LIBRARY_PATH}
-
-COPY --chown=rideapi:rideapi . .
-
-RUN mkdir -p /app/data/devices /app/data/core /app/models /app/certs /app/logs && \
-    chown -R rideapi:rideapi /app
-
-USER rideapi
-
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8911/health || exit 1
-
-EXPOSE 8911 8080 9090
-
-ENTRYPOINT ["python", "-m", "core.server"]
+__all__ = [
+    "ProtocolDefinition",
+    "STANDARD_PROTOCOL_DEFINITIONS",
+    "discover_adapter_entry_points",
+    "get_registered_registry",
+    "register_all_adapters",
+]
