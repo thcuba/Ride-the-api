@@ -123,6 +123,7 @@ from core.security import (
     SecurityHeadersMiddleware,
     setup_token,
 )
+from core.tls_frontend import TLSFrontend, start_tls_frontend
 from core.tls_mitm import (
     TLSMITMServer,
     get_tls_mitm_server,
@@ -272,6 +273,8 @@ tls_mitm_server: TLSMITMServer | None = None
 cert_manager: CertManager | None = None
 
 auto_switch_scheduler: AutoSwitchScheduler | None = None
+
+tls_frontend: TLSFrontend | None = None
 
 metrics_server: MetricsServer | None = None
 
@@ -438,6 +441,23 @@ async def _start_dns_and_config_watch(config: Config) -> None:
     config_manager.start_watching()
 
 
+async def _start_tls_frontend_service(config: Config) -> None:
+    """Start the TLS frontend for devices that pin their cloud's certificate.
+
+    Runs after the protocol servers: the front relays decrypted bytes to a backend that must
+    already be listening, so starting it first would only produce refused connections.
+    """
+    global tls_frontend  # noqa: PLW0603
+
+    section = getattr(config, "tls_frontend", None)
+    if section is None or not getattr(section, "enabled", False):
+        return
+    try:
+        tls_frontend = await start_tls_frontend(section)
+    except Exception:
+        logger.exception("Failed to start TLS frontend; pinned devices stay on their cloud")
+
+
 async def _start_protocol_servers(config: Config) -> None:
     """Start background protocol servers (MQTT, CoAP, etc.) if configured."""
     global _protocol_event_loop  # noqa: PLW0603
@@ -581,6 +601,13 @@ async def _shutdown_network_servers() -> None:
     except Exception as e:
         logger.error("Error stopping protocol servers: %s", e)  # noqa: TRY400
 
+    if tls_frontend is not None:
+        try:
+            await tls_frontend.stop()
+            logger.info("TLS frontend stopped")
+        except Exception as e:
+            logger.error("Error stopping TLS frontend: %s", e)  # noqa: TRY400
+
     if tls_mitm_server:
         try:
             await tls_mitm_server.stop()
@@ -659,6 +686,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     await _start_tls_mitm(config)
     await _start_dns_and_config_watch(config)
     await _start_protocol_servers(config)
+    await _start_tls_frontend_service(config)
     await _start_watchdog_and_scheduler(config)
     await _start_metrics_and_tracing(config)
 
