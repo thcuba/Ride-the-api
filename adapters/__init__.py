@@ -6,6 +6,7 @@ Supports built-in adapters and community plugins via entry points.
 from __future__ import annotations
 
 import logging
+import threading
 
 from adapters.base import ProtocolAdapterRegistry, ProtocolDefinition, get_adapter_registry
 from adapters.coap import PROTOCOL_DEFINITION as COAP_DEF
@@ -97,13 +98,16 @@ def register_all_adapters() -> ProtocolAdapterRegistry:
 
 # Auto-register on import
 _adapter_registry = None
+_registry_lock = threading.Lock()
 
 
 def get_registered_registry() -> ProtocolAdapterRegistry:
     """Get registry with all adapters registered."""
     global _adapter_registry  # noqa: PLW0603
     if _adapter_registry is None:
-        _adapter_registry = register_all_adapters()
+        with _registry_lock:
+            if _adapter_registry is None:
+                _adapter_registry = register_all_adapters()
     return _adapter_registry
 
 
