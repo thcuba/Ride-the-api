@@ -60,13 +60,23 @@ from core.protocol_servers.mqtt_server import MQTTServerPlugin
 from core.protocol_servers.zigbee_bridge import ZigbeeBridgePlugin
 from core.protocol_servers.zwave_bridge import ZWaveBridgePlugin
 
-EXPECTED_BUILTIN_COUNT = 8
+EXPECTED_BUILTIN_COUNT = 9
 
 
 def test_standard_protocol_definitions_list():
-    """STANDARD_PROTOCOL_DEFINITIONS contains all 8 built-in protocol definitions."""
+    """STANDARD_PROTOCOL_DEFINITIONS contains all 9 built-in protocol definitions."""
     names = [d.name for d in STANDARD_PROTOCOL_DEFINITIONS]
-    expected = ["example", "coap", "modbus", "shelly", "zigbee", "zwave", "matter", "mqtt"]
+    expected = [
+        "example",
+        "coap",
+        "modbus",
+        "shelly",
+        "zigbee",
+        "zwave",
+        "matter",
+        "mqtt",
+        "jsonmqtt",
+    ]
     for exp in expected:
         assert exp in names
     assert len(STANDARD_PROTOCOL_DEFINITIONS) == EXPECTED_BUILTIN_COUNT
