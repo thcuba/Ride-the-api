@@ -701,6 +701,40 @@ class MatterBridgeConfig(BaseModel):
     vendor_id: int = 65521
 
 
+class TLSFrontendListenerConfig(BaseModel):
+    """A port that presents one TLS identity and relays the decrypted stream to a backend.
+
+    Exists for devices that pin the certificate of their cloud: a locally generated CA is
+    refused, so the only workable answer is to present the identity the device trusts and let
+    the protocol server behind it keep doing its job. One listener carries one identity; a
+    second name is a second listener on its own port, because certificate selection by SNI is
+    not reliable through Python's ``ssl`` on top of asyncio.
+    """
+
+    name: str = ""
+    enabled: bool = True
+    description: str = ""
+    listen_host: str = "0.0.0.0"
+    listen_port: int = 0
+    backend_host: str = "127.0.0.1"
+    backend_port: int = 1883
+    cert_file: str = ""
+    key_file: str = ""
+    # Documentation only: which names this identity is meant for, shown in the status report.
+    hostnames: list[str] = Field(default_factory=list)
+    require_client_cert: bool = False
+
+
+class TLSFrontendConfig(BaseModel):
+    """TLS frontend: serve supplied identities in front of an existing backend listener.
+
+    Nothing here is vendor specific: a listener is a port, a certificate pair and a backend.
+    """
+
+    enabled: bool = False
+    listeners: list[TLSFrontendListenerConfig] = Field(default_factory=list)
+
+
 class ProtocolServersConfig(BaseModel):
     """All protocol server configurations."""
 
@@ -758,6 +792,7 @@ class Config(BaseModel):
     learning: LearningConfig = Field(default_factory=LearningConfig)
     tls_decrypt: TLSDecryptConfig = Field(default_factory=TLSDecryptConfig)
     protocol_servers: ProtocolServersConfig = Field(default_factory=ProtocolServersConfig)
+    tls_frontend: TLSFrontendConfig = Field(default_factory=TLSFrontendConfig)
     connection_watchdog: ConnectionWatchdogConfig = Field(default_factory=ConnectionWatchdogConfig)
 
     @model_validator(mode="before")
