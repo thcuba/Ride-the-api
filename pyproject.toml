@@ -79,11 +79,6 @@ dependencies = [
     "cryptography>=42.0.0",
     "h11>=0.14.0",
     "scapy>=2.5.0",
-    
-    # Testing
-    "pytest>=8.2.0",
-    "pytest-asyncio>=0.23.0",
-    "pytest-cov>=4.1.0",
 ]
 
 [project.optional-dependencies]
@@ -185,7 +180,7 @@ requires = ["setuptools>=69.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["core*", "adapters*", "tests*"]
+include = ["core*", "adapters*"]
 
 [tool.ruff]
 line-length = 100
