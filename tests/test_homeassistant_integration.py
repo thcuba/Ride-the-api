@@ -1,0 +1,99 @@
+"""L'integrazione che vive in questo repo.
+
+Si prova qui tutto cio' che non richiede Home Assistant.
+Il caricamento dentro HA va provato dentro HA.
+
+Qui si verifica cio' che, se sbagliato, rende ogni entita' sbagliata: la traduzione del
+vocabolario e la struttura del pacchetto.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+INTEGRATION = Path(__file__).resolve().parent.parent / "custom_components" / "ride_the_api"
+
+
+def _load(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(f"ride_{name}", INTEGRATION / f"{name}.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def mapping() -> Any:
+    return _load("mapping")
+
+
+@pytest.fixture(scope="module")
+def manifest() -> dict[str, Any]:
+    return json.loads((INTEGRATION / "manifest.json").read_text())
+
+
+def test_the_package_lives_inside_the_repository() -> None:
+    """L'integrazione sta in questo repo: un solo progetto da mantenere, non due."""
+    assert INTEGRATION.is_dir()
+    assert (INTEGRATION / "manifest.json").is_file()
+    assert (INTEGRATION.parent.name) == "custom_components"
+
+
+def test_the_manifest_is_what_home_assistant_needs(manifest: dict[str, Any]) -> None:
+    assert manifest["domain"] == "ride_the_api"
+    assert manifest["config_flow"] is True
+    assert manifest["iot_class"] == "local_polling"
+    assert manifest["version"]
+    # nessuna dipendenza esterna: aiohttp e voluptuous sono gia' in Home Assistant
+    assert manifest["requirements"] == []
+
+
+def test_every_platform_named_in_the_setup_exists() -> None:
+    source = (INTEGRATION / "__init__.py").read_text()
+    for platform in ("sensor", "vacuum"):
+        assert f"Platform.{platform.upper()}" in source
+        assert (INTEGRATION / f"{platform}.py").is_file()
+
+
+def test_the_translations_cover_every_string_the_config_flow_uses() -> None:
+    strings = json.loads((INTEGRATION / "strings.json").read_text())
+    for language in ("it", "en"):
+        translated = json.loads((INTEGRATION / "translations" / f"{language}.json").read_text())
+        assert translated.keys() == strings.keys()
+        assert "user" in translated["config"]["step"]
+
+
+def test_a_known_state_becomes_a_home_assistant_activity(mapping: Any) -> None:
+    assert mapping.activity_for("idle") == "IDLE"
+    assert mapping.activity_for("cleaning") == "CLEANING"
+    assert mapping.activity_for("DOCKED") == "DOCKED"
+
+
+def test_an_unknown_state_is_not_invented(mapping: Any) -> None:
+    """Uno stato sconosciuto non deve diventare 'idle': meglio niente che uno stato falso."""
+    assert mapping.activity_for("teleporting") is None
+    assert mapping.activity_for(None) is None
+
+
+def test_the_battery_is_clamped_to_what_home_assistant_accepts(mapping: Any) -> None:
+    full = 100
+    assert mapping.battery_level({"battery_level": full}) == full
+    assert mapping.battery_level({"battery_level": 130}) == full
+    assert mapping.battery_level({"battery_level": -5}) == 0
+    assert mapping.battery_level({"battery_level": None}) is None
+    assert mapping.battery_level({"battery_level": True}) is None
+
+
+def test_a_device_without_a_name_still_gets_one(mapping: Any) -> None:
+    assert mapping.device_name({"device_id": "852498922", "name": ""}) == "852498922"
+
+
+def test_the_commands_are_the_ones_the_catalog_handlers_understand(mapping: Any) -> None:
+    """Parole nuove qui vorrebbero dire due vocabolari da tenere allineati."""
+    assert set(mapping.COMMANDS_CLEANING) == {"start", "pause", "stop", "return_to_base"}

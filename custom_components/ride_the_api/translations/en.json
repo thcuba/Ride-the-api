@@ -1,0 +1,27 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ride the API",
+        "description": "Address of the API and its access key. The key is verified before saving.",
+        "data": {
+          "base_url": "API address",
+          "api_key": "API key"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot reach the API: check the address and the key."
+    },
+    "abort": {
+      "already_configured": "This API is already configured."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "battery": {
+        "name": "Battery"
+      }
+    }
+  }
+}

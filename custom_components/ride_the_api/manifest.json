@@ -1,0 +1,14 @@
+{
+  "domain": "ride_the_api",
+  "name": "Ride the API",
+  "codeowners": [
+    "@thcuba"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/thcuba/Ride-the-api/blob/main/docs/homeassistant-integration.md",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/thcuba/Ride-the-api/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

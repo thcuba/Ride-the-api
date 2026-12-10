@@ -1,0 +1,27 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Ride the API",
+        "description": "Indirizzo dell'API e chiave di accesso. La chiave viene verificata prima di salvare.",
+        "data": {
+          "base_url": "Indirizzo dell'API",
+          "api_key": "Chiave API"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossibile raggiungere l'API: controlla indirizzo e chiave."
+    },
+    "abort": {
+      "already_configured": "Questa API e' gia' configurata."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "battery": {
+        "name": "Batteria"
+      }
+    }
+  }
+}
