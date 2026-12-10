@@ -65,6 +65,10 @@ class DeviceCapability(StrEnum):
     SELF_CLEAN = "self_clean"
     HEAT_RECOVERY = "heat_recovery"
     ZONE_CONTROL = "zone_control"
+    # Un dispositivo che esegue un lavoro con un inizio e una fine: un robot che pulisce, una
+    # lavatrice che lava. Il nome dice cosa promette, non che cosa sia il prodotto.
+    CLEANING_CONTROL = "cleaning_control"
+    BATTERY_MONITORING = "battery_monitoring"
 
 
 @dataclass

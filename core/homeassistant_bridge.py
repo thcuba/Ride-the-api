@@ -26,6 +26,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from adapters.base.models import DeviceCapability
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -194,6 +196,7 @@ class HomeAssistantBridge:
         for thread in self._threads:
             thread.start()
         self._running = True
+        self._register_in_catalog()
         logger.info(
             "Home Assistant bridge: exposing %s on %s:%d (entity %s)",
             self.device.device_id,
@@ -296,6 +299,34 @@ class HomeAssistantBridge:
         if self.absorb_device_payload(payload):
             self.publish_state()
 
+    def _register_in_catalog(self) -> None:
+        """Il catalogo è ciò che vede un consumatore generico (REST, webhook): se il dispositivo
+        esiste solo dentro il bridge, esiste solo per Home Assistant."""
+        try:
+            from core.device_catalog import get_catalog  # noqa: PLC0415 - evita un ciclo all'import
+
+            get_catalog().upsert(
+                self.device.device_id,
+                name=self.device.name,
+                model=self.device.model,
+                protocol="jsonmqtt",
+                capabilities=[
+                    DeviceCapability.MODE_CONTROL,
+                    DeviceCapability.FAN_SPEED_CONTROL,
+                    DeviceCapability.CLEANING_CONTROL,
+                    DeviceCapability.BATTERY_MONITORING,
+                ],
+                command_handler=self._catalog_command,
+            )
+        except Exception:  # noqa: BLE001 - il catalogo non deve impedire l'avvio del bridge
+            logger.exception("Home Assistant bridge: could not register the device in the catalog")
+
+    def _catalog_command(self, command: str, value: Any = None) -> bool:
+        """Un comando che arriva dal catalogo prende la stessa strada di uno che arriva da HA."""
+        if command == "set_fan_speed":
+            return self.set_fan_speed(str(value))
+        return self.handle_command(command)
+
     # ── state ────────────────────────────────────────────────────────────────────────────
 
     def absorb_device_payload(self, payload: dict[str, Any]) -> bool:
@@ -343,12 +374,30 @@ class HomeAssistantBridge:
         return previous != value
 
     def publish_state(self) -> None:
+        self._publish_to_catalog()
         if self._ha is None or not self.state:
             return
         try:
             self._ha.publish(self.state_topic(), json.dumps(self.state), qos=1, retain=True)
         except Exception as exc:  # noqa: BLE001 - state must never crash the bridge
             logger.debug("Home Assistant bridge: state publish failed: %s", exc)
+
+    def _publish_to_catalog(self) -> None:
+        """Lo stato che HA vede è lo stesso che il catalogo racconta, con nomi standard."""
+        try:
+            from core.device_catalog import get_catalog  # noqa: PLC0415
+
+            values: dict[str, Any] = {}
+            if "battery_level" in self.state:
+                values["battery_level"] = self.state["battery_level"]
+            if "state" in self.state:
+                values["state"] = self.state["state"]
+            if "fan_speed" in self.state:
+                values["fan_speed"] = self.state["fan_speed"]
+            if values:
+                get_catalog().update_state(self.device.device_id, **values)
+        except Exception:  # noqa: BLE001
+            logger.debug("Home Assistant bridge: catalog update skipped", exc_info=True)
 
     # ── commands ─────────────────────────────────────────────────────────────────────────
 
