@@ -93,7 +93,7 @@ class CloudApiSettings:
     # Our own connection to that broker.
     relay_host: str = "127.0.0.1"
     relay_port: int = 1883
-    command_timeout: float = 15.0
+    command_timeout: float = 30.0
     poll_interval: int = 0
     devices: list[CloudApiDevice] = field(default_factory=list)
 
@@ -233,7 +233,8 @@ class DeviceRelay:
         if waiter is None:
             self._sequence += 1
             rid = request_id if request_id is not None else self._sequence
-            waiter = {"event": threading.Event(), "result": None}
+            # created matters: a waiter outlives its own timeout on purpose
+            waiter = {"event": threading.Event(), "result": None, "created": time.time()}
             with self._lock:
                 self._pending[rid] = waiter
             try:
@@ -243,25 +244,28 @@ class DeviceRelay:
                     self._pending.pop(rid, None)
                 raise TimeoutError(f"publish failed: {exc}") from exc
             finished = waiter["event"].wait(timeout=timeout or self.settings.command_timeout)
-            with self._lock:
-                self._pending.pop(rid, None)
             if not finished:
-                limit = timeout or self.settings.command_timeout
-                raise TimeoutError(f"no reply to {method} within {limit}s")
+                # Keep the call in flight. The device may answer just after we gave up, and the
+                # integration retries the *same* id when its own client times out: that retry
+                # must attach to this call, not send the command to the hardware a second time.
+                raise TimeoutError(
+                    f"no reply to {method} within {timeout or self.settings.command_timeout}s"
+                )
             result = waiter["result"]
             with self._lock:
+                self._pending.pop(rid, None)
                 self._results[rid] = (time.time(), result)
                 self._prune()
             return result
 
         finished = waiter["event"].wait(timeout=timeout or self.settings.command_timeout)
-        with self._lock:
-            self._pending.pop(request_id, None)
         if not finished:
             raise TimeoutError("the in-flight call did not finish")
         result = waiter["result"]
         with self._lock:
+            self._pending.pop(request_id, None)
             self._results[request_id] = (time.time(), result)
+            self._prune()
         return result
 
     def _prune(self) -> None:

@@ -290,3 +290,30 @@ def test_a_call_without_a_connected_broker_times_out() -> None:
     relay._client = FakeMqtt()  # connesso mai segnalato
     with pytest.raises(TimeoutError):
         relay.call("action", {}, timeout=0.2)
+
+
+def test_a_retry_after_timeout_attaches_instead_of_resending() -> None:
+    """Il caso reale: il robot risponde dopo il timeout e il client riprova con lo stesso id.
+
+    Senza questo, ogni comando lento arriverebbe due volte all'hardware.
+    """
+    relay = _relay()
+    with pytest.raises(TimeoutError):
+        relay.call("action", {"siid": 2, "aiid": 1}, 77, timeout=0.2)
+    assert len(relay._client.published) == 1  # pubblicato una volta
+
+    # la risposta del dispositivo arriva DOPO il timeout del chiamante
+    relay._on_message(None, None, _message({"id": 77, "data": {"id": 77, "result": "late"}}))
+
+    # il retry con lo stesso id trova il risultato e non rimanda nulla al robot
+    assert relay.call("action", {"siid": 2, "aiid": 1}, 77, timeout=1.0) == "late"
+    assert len(relay._client.published) == 1
+
+
+def test_a_slow_reply_is_still_recorded_for_later_retries() -> None:
+    relay = _relay()
+    with pytest.raises(TimeoutError):
+        relay.call("get_properties", [], 88, timeout=0.1)
+    relay._on_message(None, None, _message({"id": 88, "data": {"id": 88, "result": []}}))
+    assert relay.call("get_properties", [], 88, timeout=1.0) == []
+    assert len(relay._client.published) == 1
