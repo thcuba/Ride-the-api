@@ -121,6 +121,31 @@ def exposure_warnings(cfg: MQTTServerConfig) -> list[str]:
     return warnings
 
 
+def build_broker_config(cfg: MQTTServerConfig) -> dict[str, Any]:
+    """amqtt configuration for the interception broker.
+
+    ``plugins`` is named explicitly and is not cosmetic: amqtt loads its entry-point plugins
+    by default, ``auth_file`` among them, and without a ``password-file`` that plugin denies
+    every client that presents a username. Vendor devices do exactly that — they connect as
+    ``device_<did>`` with ``username=<did>`` and a token — so the broker answered
+    ``CONNACK 0x5 (not authorized)`` to the devices this proxy exists to serve, while
+    anonymous clients got in. Listing only ``auth_anonymous`` makes anonymous access apply to
+    everyone, credentials or not.
+    """
+    return {
+        "listeners": {
+            "default": {
+                "type": "tcp",
+                "bind": f"{cfg.host}:{cfg.port}",
+                "max_connections": 512,
+            }
+        },
+        "sys_interval": 0,
+        "auth": {"allow-anonymous": True, "plugins": ["auth_anonymous"]},
+        "topic-check": {"enabled": False},
+    }
+
+
 class MQTTServerPlugin(ProtocolServerPlugin):
     """Local MQTT broker for device protocol interception with transparent cloud bridge."""
 
@@ -157,18 +182,7 @@ class MQTTServerPlugin(ProtocolServerPlugin):
         for warning in exposure_warnings(cfg):
             logger.warning(warning)
         self._loop = asyncio.get_running_loop()
-        broker_config = {
-            "listeners": {
-                "default": {
-                    "type": "tcp",
-                    "bind": f"{cfg.host}:{cfg.port}",
-                    "max_connections": 512,
-                }
-            },
-            "sys_interval": 0,
-            "auth": {"allow-anonymous": True},
-            "topic-check": {"enabled": False},
-        }
+        broker_config = build_broker_config(cfg)
         broker = AMQTTBroker(broker_config)
         try:
             await broker.start()
