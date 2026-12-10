@@ -12,7 +12,7 @@ Python tooling is used.
 git clone https://github.com/thcuba/Ride-the-api.git
 cd Ride-the-api
 python -m venv .venv
-# Windows: .venv\Scripts\activate   |   Linux/macOS: source .venv/bin/activate
+source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
@@ -45,8 +45,7 @@ python -m pytest tests/test_<module>.py -q
 ```
 
 Always run at least the targeted tests for your change, plus the full suite
-before pushing. Windows note: set `PYTHONIOENCODING=utf-8` if you hit encoding
-issues in test output.
+before pushing.
 
 ### Test environments: GPU, LLM and network are NOT required
 

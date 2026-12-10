@@ -29,12 +29,6 @@ bash rideapi            # → ~/ride-the-api
 bash rideapi --systemd  # optional: run as a user service
 ```
 
-```powershell
-# Windows (x64)
-Invoke-WebRequest https://raw.githubusercontent.com/thcuba/Ride-the-api/main/deploy/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1   # add -Silent for silent install
-```
-
 See [Deployment](deployment.md) for all options (`--version`, `--dir`, `RTA_*`).
 
 ### A1) Linux / a proxy host — fully automatic (install from source)

@@ -14,7 +14,7 @@ SHIPPED_CONFIG = Path(__file__).resolve().parent.parent / "config" / "config.yam
 
 
 def _shipped() -> dict:
-    return yaml.safe_load(SHIPPED_CONFIG.read_text())
+    return yaml.safe_load(SHIPPED_CONFIG.read_text(encoding="utf-8"))
 
 
 def test_shipped_config_has_buffer_at_top_level():

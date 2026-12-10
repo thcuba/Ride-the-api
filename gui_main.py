@@ -1,21 +1,17 @@
 """GUI / headless launcher for the frozen ride-the-api bundle.
 
-Frozen builds (PyInstaller onedir) start here instead of a bare console, so on
-Windows the user gets a small control panel — server status, a dashboard link
-and live logs — while the real configuration stays in the browser dashboard.
-On Linux/macOS the default remains headless so the tarball keeps behaving like
-the previous server binary; pass ``--gui`` to get the same window there.
+Frozen builds (PyInstaller onedir) start here instead of a bare console. The
+default is headless so the tarball behaves like a plain server binary; pass
+``--gui`` to get a small control panel — server status, a dashboard link and
+live logs — while the real configuration stays in the browser dashboard.
 
 Run modes
 ---------
-* default (Windows)   -> tkinter control panel; the server auto-starts in the
-                         background unless another instance already listens on
-                         the configured port (e.g. the installed NSSM service).
-* ``--service``       -> headless, no window; used by the Windows service
-                         (NSSM) and other daemons.
-* ``--headless``      -> alias of ``--service``.
-* ``--gui``           -> force the tkinter panel (mainly useful on POSIX).
-* ``--no-browser``    -> do not auto-open the dashboard when the server is up.
+* default            -> headless; the server runs in the foreground.
+* ``--service``      -> headless, no window; used by systemd and other daemons.
+* ``--headless``     -> alias of ``--service``.
+* ``--gui``          -> the tkinter control panel.
+* ``--no-browser``   -> do not auto-open the dashboard when the server is up.
 
 Data / config resolution
 ------------------------
@@ -24,11 +20,10 @@ resolved from a single writable "data dir" that the launcher makes the process
 CWD, so every relative path in the codebase works no matter where the
 executable was launched from:
 
-  1. ``$RIDE_THE_API_DATA`` if set (used by the NSSM service installer);
+  1. ``$RIDE_THE_API_DATA`` if set;
   2. the current directory if it already contains ``config/config.yaml``
-     (keeps the Linux/macOS tarball layout working unchanged);
-  3. ``%LOCALAPPDATA%\\ride-the-api`` (Windows) or ``$XDG_DATA_HOME`` /
-     ``~/.local/share/ride-the-api`` (POSIX).
+     (keeps the tarball layout working unchanged);
+  3. ``$XDG_DATA_HOME`` / ``~/.local/share/ride-the-api``.
 
 A default ``config/config.yaml`` is seeded from the bundle on first run.
 """
@@ -36,7 +31,6 @@ A default ``config/config.yaml`` is seeded from the bundle on first run.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import logging
 import multiprocessing
 import os
@@ -98,10 +92,7 @@ def _bundled_path(rel: str) -> Path | None:
 
 
 def _default_data_dir() -> Path:
-    if os.name == "nt":
-        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData/Local"))
-    else:
-        base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
+    base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share"))
     return base / "ride-the-api"
 
 
@@ -339,11 +330,6 @@ class App:
         external = _probe(self.host, self.port)
 
         root.title("ride-the-api")
-        if os.name == "nt":
-            icon_path = _bundled_path("assets/icon.ico")
-            if icon_path is not None:
-                with contextlib.suppress(tk.TclError):
-                    root.iconbitmap(default=str(icon_path))
         root.geometry("520x360")
         root.minsize(440, 280)
         root.resizable(True, True)
@@ -522,7 +508,7 @@ class App:
 def get_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="ride-the-api",
-        description="ride-the-api launcher (GUI on Windows, headless elsewhere)",
+        description="ride-the-api launcher (headless by default, --gui for a control panel)",
     )
     parser.add_argument("--service", action="store_true", help="run headless as a service/daemon")
     parser.add_argument("--headless", action="store_true", help="alias of --service")
@@ -543,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.service or args.headless:
         return run_headless(data_dir)
 
-    want_gui = args.gui or os.name == "nt"
+    want_gui = args.gui
     if want_gui:
         if tk is None:
             _log("[launcher] tkinter not available: running in headless mode")

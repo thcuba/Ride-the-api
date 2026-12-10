@@ -77,11 +77,11 @@ Already have a capture instead of a live device? Import a `.har`, `.pcap` or `.p
 dashboard's device page and the pairs go straight into the learning buffer — see
 [Onboarding a device, step 4b](docs/onboarding-a-device.md#4b-learning-without-waiting-for-the-device-capture-import).
 
-### Prebuilt binaries (all platforms)
+### Prebuilt binaries (Linux and macOS)
 
-Every GitHub **release ships prebuilt bundles** for Linux (x64/arm64), macOS
-(arm64) and Windows. Install/upgrade with the one-shot scripts (they download
-the **latest** release by default and rerunning them upgrades **in place,
+Every GitHub **release ships prebuilt bundles** for Linux (x64/arm64) and macOS
+(arm64). Install/upgrade with the one-shot script (it downloads
+the **latest** release by default and rerunning it upgrades **in place,
 preserving `config/`, `data/`, `certs/` and `logs/`**):
 
 ```bash
@@ -90,13 +90,6 @@ curl -sSL https://raw.githubusercontent.com/thcuba/Ride-the-api/main/deploy/ride
 bash rideapi                    # → ~/ride-the-api
 bash rideapi --systemd          # optional: run as a user service
 # Optionally choose dir/version:  bash rideapi --dir /opt/ride-the-api --version 1.1
-```
-
-```powershell
-# Windows (x64) — in PowerShell
-Invoke-WebRequest https://raw.githubusercontent.com/thcuba/Ride-the-api/main/deploy/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1          # latest, GUI installer
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Silent  # silent install
 ```
 
 ### Docker (with nginx sidecar)
@@ -115,7 +108,6 @@ nginx on port 443 → loop-free cloud forwarding via dedicated DNS (8.8.8.8/1.1.
 | [Quick Start](docs/quickstart.md) | Step-by-step installation guide |
 | [Configuration](docs/configuration.md) | Full config.yaml reference |
 | [Deployment](docs/deployment.md) | Docker, systemd, production setup |
-| [Deployment Windows](docs/deployment-windows.md) | Native Windows server + installer service |
 | [API Reference](docs/api.md) | All REST endpoints |
 | [Pattern DB](docs/portable-pattern-database.md) | .ride-pattern.json / .ride-capture.json format |
 | [Nginx Architecture](docs/nginx-architecture.md) | Reverse proxy + DNS loop prevention |
