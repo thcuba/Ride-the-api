@@ -14,6 +14,9 @@ Two probes, both cheap and both optional:
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import inspect
 import ipaddress
 import logging
 import socket
@@ -67,6 +70,10 @@ def discover_midea() -> list[FoundDevice]:
         return []
     try:
         found = midea_discover()
+        # In midea-local la discovery e' una coroutine: trattarla come un dict ha gia' prodotto un
+        # 500 sulla rotta. Si accettano entrambe le forme, cosi' un cambio di libreria non rompe.
+        if inspect.isawaitable(found):
+            found = _run_awaitable(found)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Discovery: broadcast Midea fallito: %s", exc)
         return []
@@ -89,6 +96,21 @@ def discover_midea() -> list[FoundDevice]:
             )
         )
     return devices
+
+
+async def _awaited(value: Any) -> Any:
+    return await value
+
+
+def _run_awaitable(value: Any) -> Any:
+    """Run a coroutine to completion, also when somebody else's loop is already running."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_awaited(value))
+    # Un loop attivo nel thread corrente: bloccare qui sarebbe un deadlock, quindi si delega.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, _awaited(value)).result(timeout=60)
 
 
 def _probe(host: str, port: int, timeout: float) -> bool:

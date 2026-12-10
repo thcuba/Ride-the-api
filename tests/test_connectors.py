@@ -9,6 +9,8 @@ test that passes against a fake is not a device that works.
 
 from __future__ import annotations
 
+import sys
+import types
 from typing import Any
 
 import pytest
@@ -29,7 +31,7 @@ from core.connectors import (
     register_connector,
     report_all,
 )
-from core.connectors.discovery import MAX_HOSTS, discover, hosts_in
+from core.connectors.discovery import MAX_HOSTS, discover, discover_midea, hosts_in
 from core.connectors.homeassistant import (
     HomeAssistantConnector,
     HomeAssistantImportSpec,
@@ -477,3 +479,36 @@ def test_discovery_without_a_subnet_does_not_scan_and_returns_no_credentials() -
     result = discover()
     assert result["scanned_hosts"] == 0
     assert "token" not in str(result).lower() or "needs" in str(result)
+
+
+def test_discovery_handles_a_library_whose_discover_is_a_coroutine(monkeypatch: Any) -> None:
+    """midealocal espone `discover` come coroutine: trattarla come un dict ha prodotto un 500."""
+    fake = types.ModuleType("midealocal.discover")
+
+    async def _async_discover() -> dict[int, dict[str, Any]]:
+        return {42: {"ip_address": "192.168.178.50", "port": 6445, "type": 172, "model": "AC"}}
+
+    fake.discover = _async_discover
+    package = types.ModuleType("midealocal")
+    package.discover = fake
+    monkeypatch.setitem(sys.modules, "midealocal", package)
+    monkeypatch.setitem(sys.modules, "midealocal.discover", fake)
+
+    devices = discover_midea()
+    assert len(devices) == 1
+    assert devices[0].host == "192.168.178.50"
+    assert devices[0].details["device_id"] == 42
+    # il campo "needs" dice che serve un token: quello che non deve esserci è il token stesso
+    assert "token" not in devices[0].details
+    assert "key" not in devices[0].details
+
+
+def test_discovery_handles_a_synchronous_discover_too(monkeypatch: Any) -> None:
+    fake = types.ModuleType("midealocal.discover")
+    fake.discover = lambda: {7: {"ip_address": "10.0.0.5", "port": 6445}}
+    package = types.ModuleType("midealocal")
+    package.discover = fake
+    monkeypatch.setitem(sys.modules, "midealocal", package)
+    monkeypatch.setitem(sys.modules, "midealocal.discover", fake)
+
+    assert [device.host for device in discover_midea()] == ["10.0.0.5"]
