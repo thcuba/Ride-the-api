@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 from adapters.base.models import DeviceCapability
 from core.connectors.base import ConnectorBase, ConnectorKind
+from core.connectors.registry import register_connector
 from core.device_catalog import CommandOutcome, get_catalog
 
 if TYPE_CHECKING:
@@ -228,3 +229,22 @@ def specs_from_config(entries: Iterable[dict[str, Any]]) -> list[HomeAssistantIm
             )
         )
     return result
+
+
+@register_connector("homeassistant")
+def _from_config(section: Any) -> list[HomeAssistantConnector]:
+    """Build one connector per configured Home Assistant; ``section`` is the list of entries."""
+    from core.config import MissingSecretError, resolve_env_reference  # noqa: PLC0415
+
+    built: list[HomeAssistantConnector] = []
+    for entry in section or []:
+        payload = entry.model_dump()
+        try:
+            payload["token"] = resolve_env_reference(payload.get("token") or "")
+        except MissingSecretError as exc:
+            logger.warning("Home Assistant import: %s", exc)
+            continue
+        for spec in specs_from_config([payload]):
+            if spec.devices:
+                built.append(HomeAssistantConnector(spec))
+    return built

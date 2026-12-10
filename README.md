@@ -166,6 +166,11 @@ For local Ollama (use a model that is **actually installed**: check with `ollama
 
 MIT
 
+Devices that expect to be called instead of hosted — Midea on the LAN, or an appliance an existing
+Home Assistant integration already speaks — go through **connectors**: see
+[`docs/connectors.md`](docs/connectors.md). Adding a family of devices does not mean editing the
+core, and secrets stay in the environment as `${ENV_VAR}` references, never in this repository.
+
 ## Third-Party Libraries
 
 Ride-the-API is built on a small set of mature, battle-tested open-source

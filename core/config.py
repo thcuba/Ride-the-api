@@ -53,6 +53,32 @@ def is_env_reference(value: object) -> bool:
     return isinstance(value, str) and value.startswith("${") and value.endswith("}")
 
 
+class MissingSecretError(ValueError):
+    """An ``${ENV_VAR}`` reference with nothing behind it.
+
+    Il nome del file e della variabile: quello sì. Il valore, ovviamente no.
+    """
+
+
+def resolve_env_reference(value: object) -> object:
+    """Turn ``${ENV_VAR}`` into the secret it points at.
+
+    Il config versionato contiene *dove* sta un segreto, mai il segreto: chiunque cloni il
+    repository mette le proprie chiavi nell'ambiente e il file resta identico. Un riferimento non
+    risolto solleva un errore chiaro e nominato, invece di diventare una credenziale letterale che
+    fallisce piu' tardi in modo incomprensibile.
+    """
+    if not is_env_reference(value):
+        return value
+    name = str(value)[2:-1].strip()
+    resolved = os.environ.get(name)
+    if not resolved:
+        raise MissingSecretError(
+            f"{name} is not set in the environment (config refers to ${{{name}}})"
+        )
+    return resolved
+
+
 def _is_secret_config_key(name: object) -> bool:
     norm = _NON_ALNUM_RE.sub("", str(name).lower())
     return norm in _SECRET_CONFIG_NAMES or norm.endswith(_SECRET_CONFIG_SUFFIXES)
@@ -868,7 +894,13 @@ class HomeAssistantImportConfig(BaseModel):
 
 
 class ConnectorsConfig(BaseModel):
-    """Devices ride-the-api talks *to*, instead of waiting to be talked to."""
+    """Devices ride-the-api talks *to*, instead of waiting to be talked to.
+
+    ``extra="allow"`` on purpose: un connettore installato come pacchetto separato porta la propria
+    sezione di configurazione senza che questo file debba conoscerla.
+    """
+
+    model_config = ConfigDict(extra="allow")
 
     midea: MideaConnectorConfig = Field(default_factory=MideaConnectorConfig)
     homeassistant: list[HomeAssistantImportConfig] = Field(default_factory=list)

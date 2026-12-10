@@ -19,14 +19,24 @@ from core.config import (
     HomeAssistantImportConfig,
     HomeAssistantImportDeviceConfig,
     MideaDeviceConfig,
+    MissingSecretError,
+    resolve_env_reference,
 )
-from core.connectors import build_connectors
+from core.connectors import (
+    ConnectorKind,
+    ConnectorReport,
+    build_connectors,
+    register_connector,
+    report_all,
+)
+from core.connectors.discovery import MAX_HOSTS, discover, hosts_in
 from core.connectors.homeassistant import (
     HomeAssistantConnector,
     HomeAssistantImportSpec,
     specs_from_config,
 )
 from core.connectors.midea import FAN_VALUES, MODE_VALUES, MideaConnector, MideaDeviceSpec
+from core.connectors.registry import registered_names
 from core.device_catalog import CommandOutcome, configure_catalog, get_catalog
 
 
@@ -375,3 +385,95 @@ def test_a_configured_home_assistant_import_builds_a_connector() -> None:
     ]
     built = build_connectors(config.connectors)
     assert [connector.name for connector in built] == ["homeassistant"]
+
+
+# ── infrastruttura: chiunque può aggiungere un connettore, e i segreti non escono ────────
+
+
+class _ThirdPartyConnector:
+    """Un connettore che vive fuori da questo repository, come lo scriverebbe un terzo."""
+
+    name = "acme"
+    kind = ConnectorKind.NATIVE
+
+    def __init__(self, section: Any) -> None:
+        self.section = section
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def report(self) -> ConnectorReport:
+        return ConnectorReport(name=self.name, kind=self.kind)
+
+
+def test_a_third_party_connector_registers_itself_without_touching_the_core() -> None:
+    """Il core non deve conoscere *quali* connettori esistono, solo *che* esistono."""
+    register_connector("acme")(_ThirdPartyConnector)
+    config = Config.model_validate({"connectors": {"acme": {"host": "x"}}})
+    built = build_connectors(config.connectors)
+    assert "acme" in registered_names()
+    assert [connector.name for connector in built] == ["acme"]
+    assert built[0].section == {"host": "x"}
+
+
+def test_a_connector_that_fails_to_build_does_not_stop_the_others() -> None:
+    def broken(_section: Any) -> Any:
+        raise RuntimeError("acme went wrong")
+
+    register_connector("broken")(broken)
+    register_connector("acme")(_ThirdPartyConnector)
+    config = Config.model_validate({"connectors": {"broken": {"a": 1}, "acme": {"b": 2}}})
+    assert [connector.name for connector in build_connectors(config.connectors)] == ["acme"]
+
+
+def test_an_env_reference_is_resolved_to_the_secret(monkeypatch: Any) -> None:
+    """Il config contiene dove sta il segreto; il valore arriva dall'ambiente di chi installa."""
+    monkeypatch.setenv("ACME_TOKEN", "s3gr3t0")
+    assert resolve_env_reference("${ACME_TOKEN}") == "s3gr3t0"
+    assert resolve_env_reference("plain-value") == "plain-value"
+
+
+def test_a_missing_secret_names_the_variable_and_never_the_value() -> None:
+    with pytest.raises(MissingSecretError) as error:
+        resolve_env_reference("${ACME_TOKEN_MISSING}")
+    assert "ACME_TOKEN_MISSING" in str(error.value)
+    assert "${" not in str(error.value).replace("${ACME_TOKEN_MISSING}", "")
+
+
+def test_a_midea_appliance_whose_secret_is_missing_is_skipped_with_a_named_reason(
+    monkeypatch: Any,
+) -> None:
+    monkeypatch.delenv("ACME_MIDEA_KEY", raising=False)
+    config = Config()
+    config.connectors.midea.enabled = True
+    config.connectors.midea.devices = [
+        MideaDeviceConfig(device_id=7, ip="192.168.178.50", token="t", key="${ACME_MIDEA_KEY}")
+    ]
+    assert build_connectors(config.connectors) == []
+
+
+def test_the_connector_report_carries_no_credential() -> None:
+    """Una diagnostica non è un deposito di segreti."""
+    connector = _ThirdPartyConnector({"token": "s3gr3t0"})
+    payload = report_all([connector])
+    assert "s3gr3t0" not in str(payload)
+    assert set(payload[0]) == {"name", "kind", "running", "devices", "last_error"}
+
+
+def test_discovery_bounds_a_huge_subnet_instead_of_scanning_forever() -> None:
+    assert len(hosts_in("192.168.1.0/24")) == 254
+    assert len(hosts_in("10.0.0.0/16")) == MAX_HOSTS
+
+
+def test_discovery_refuses_an_invalid_subnet_with_a_message() -> None:
+    result = discover(subnet="not-a-subnet")
+    assert "invalid subnet" in result["error"]
+
+
+def test_discovery_without_a_subnet_does_not_scan_and_returns_no_credentials() -> None:
+    result = discover()
+    assert result["scanned_hosts"] == 0
+    assert "token" not in str(result).lower() or "needs" in str(result)
