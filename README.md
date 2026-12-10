@@ -188,6 +188,7 @@ shared helpers that remain are thin adaptation layers on top of them.
 | Wildcard→regex | [`fnmatch`](https://docs.python.org/3/library/fnmatch.html) (stdlib) | Wildcard pattern translation in `traffic_selector.py` |
 | HTTP status phrases | [`http.HTTPStatus`](https://docs.python.org/3/library/http.html#http.HTTPStatus) (stdlib) | Canonical reason phrases for responses in `tls_mitm.py` |
 | Packet / PCAP parsing | [`scapy`](https://scapy.net/) | PCAP and PCAPNG capture decoding and TCP stream reconstruction in `core/sniffer/pcap_parser.py` |
+| Midea LAN protocol | [`midea-local`](https://github.com/rokam/midea-local) | Encrypted V3 protocol, discovery and per-device token/key handling in `core/connectors/midea.py` (optional extra `[midea]`) |
 
 Dependency versions are pinned in [`pyproject.toml`](pyproject.toml) and
 bundled into renewal groups in [`.github/dependabot.yml`](.github/dependabot.yml)

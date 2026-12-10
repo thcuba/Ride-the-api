@@ -16,6 +16,10 @@ updates:
       - "dependencies"
       - "python"
     groups:
+      # A connector is a thin layer over someone else's protocol library: it must move with it.
+      connectors:
+        patterns:
+          - "midea-local"
       # Bump deeply-interlinked runtime deps together so versions stay compatible.
       llm-and-http:
         patterns:

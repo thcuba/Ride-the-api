@@ -812,6 +812,68 @@ class HomeAssistantDeviceConfig(BaseModel):
     commands: dict[str, dict[str, int]] = Field(default_factory=dict)
 
 
+class MideaDeviceConfig(BaseModel):
+    """One Midea appliance on the LAN.
+
+    ``token`` and ``key`` are per-device and come from the Midea cloud **once** (MSmartHome,
+    NetHomePlus or Meiju); after that the cloud is not needed. Without them a V3 device answers
+    nothing, so an empty pair is refused at startup rather than silently never working.
+    """
+
+    device_id: int
+    ip: str
+    token: str = ""
+    key: str = ""
+    name: str = ""
+    port: int = 6445
+    device_type: int = 0xAC
+    protocol: int = 3
+    model: str = ""
+    subtype: int = 1
+    customize: str = ""
+    poll_interval: int = 30
+
+
+class MideaConnectorConfig(BaseModel):
+    """ride-the-api talks to Midea appliances directly, no cloud in the middle."""
+
+    enabled: bool = False
+    devices: list[MideaDeviceConfig] = Field(default_factory=list)
+
+
+class HomeAssistantImportDeviceConfig(BaseModel):
+    """An appliance Home Assistant already knows, described by what it must become here.
+
+    ``entities`` maps a catalog state field to a Home Assistant entity; ``commands`` maps a catalog
+    command to a service call. Nothing is inferred: what is not written does not exist.
+    """
+
+    device_id: str
+    name: str = ""
+    model: str = ""
+    vendor: str = ""
+    poll_interval: int = 30
+    capabilities: list[str] = Field(default_factory=list)
+    entities: dict[str, str] = Field(default_factory=dict)
+    attributes: dict[str, str] = Field(default_factory=dict)
+    commands: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class HomeAssistantImportConfig(BaseModel):
+    """Borrow what an existing integration already knows (Haier, Hisense, anything)."""
+
+    base_url: str
+    token: str = ""
+    devices: list[HomeAssistantImportDeviceConfig] = Field(default_factory=list)
+
+
+class ConnectorsConfig(BaseModel):
+    """Devices ride-the-api talks *to*, instead of waiting to be talked to."""
+
+    midea: MideaConnectorConfig = Field(default_factory=MideaConnectorConfig)
+    homeassistant: list[HomeAssistantImportConfig] = Field(default_factory=list)
+
+
 class HomeAssistantConfig(BaseModel):
     """Expose locally-intercepted devices to Home Assistant via MQTT discovery."""
 
@@ -883,6 +945,7 @@ class Config(BaseModel):
     tls_frontend: TLSFrontendConfig = Field(default_factory=TLSFrontendConfig)
     homeassistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
     cloud_api: CloudApiConfig = Field(default_factory=CloudApiConfig)
+    connectors: ConnectorsConfig = Field(default_factory=ConnectorsConfig)
     connection_watchdog: ConnectionWatchdogConfig = Field(default_factory=ConnectionWatchdogConfig)
 
     @model_validator(mode="before")

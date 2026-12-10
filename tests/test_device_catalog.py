@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 # core.server mette il package nell'ordine giusto, come in produzione.
 import core.server  # noqa: F401, E402
 from adapters.base.models import DeviceCapability
-from core.device_catalog import DeviceCatalog, configure_catalog, get_catalog
+from core.device_catalog import CommandOutcome, DeviceCatalog, configure_catalog, get_catalog
 from core.routes.homeassistant import router  # noqa: E402
 
 
@@ -76,8 +76,8 @@ def test_identity_survives_a_restart_but_state_does_not(tmp_path: Path) -> None:
 
 def test_a_command_without_a_handler_is_refused_not_pretended() -> None:
     get_catalog().upsert("d1", capabilities=["mode_control"])
-    ok, message = get_catalog().command("d1", "start")
-    assert ok is False
+    outcome, message = get_catalog().command("d1", "start")
+    assert outcome is CommandOutcome.NO_HANDLER
     assert "handler" in message
 
 
@@ -89,7 +89,7 @@ def test_a_command_reaches_the_handler_the_adapter_installed() -> None:
         return True
 
     get_catalog().upsert("d1", command_handler=handler)
-    assert get_catalog().command("d1", "set_mode", "eco") == (True, "sent")
+    assert get_catalog().command("d1", "set_mode", "eco") == (CommandOutcome.OK, "sent")
     assert received == [("set_mode", "eco")]
 
 
@@ -98,8 +98,8 @@ def test_a_failing_handler_does_not_crash_the_caller() -> None:
         raise RuntimeError("device busy")
 
     get_catalog().upsert("d1", command_handler=handler)
-    ok, message = get_catalog().command("d1", "start")
-    assert ok is False
+    outcome, message = get_catalog().command("d1", "start")
+    assert outcome is CommandOutcome.ERROR
     assert "busy" in message
 
 

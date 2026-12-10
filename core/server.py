@@ -281,6 +281,7 @@ auto_switch_scheduler: AutoSwitchScheduler | None = None
 tls_frontend: TLSFrontend | None = None
 homeassistant_bridges: list[HomeAssistantBridge] = []
 cloud_api_server: Any = None
+connectors: list[Any] = []
 
 metrics_server: MetricsServer | None = None
 
@@ -515,6 +516,31 @@ async def _start_homeassistant_bridges(config: Config) -> None:
             logger.exception(
                 "Failed to start the Home Assistant bridge for %s", device_config.device_id
             )
+
+
+async def _start_connectors(config: Config) -> None:
+    """Avvia i connettori: dispositivi a cui *noi* parliamo (Midea in LAN, o presi da HA).
+
+    Non bloccante: un connettore che non trova il suo dispositivo registra l'errore e gli altri
+    partono lo stesso.
+    """
+    global connectors  # noqa: PLW0603
+
+    section = getattr(config, "connectors", None)
+    if section is None:
+        return
+    from core.connectors import build_connectors  # noqa: PLC0415
+
+    built = build_connectors(section)
+    if not built:
+        return
+    for connector in built:
+        try:
+            connector.start()
+            logger.info("Connector %s started", connector.name)
+        except Exception:
+            logger.exception("Connector %s failed to start", connector.name)
+    connectors = built
 
 
 async def _start_cloud_api_service(config: Config) -> None:
@@ -793,6 +819,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     await _start_tls_frontend_service(config)
     await _start_homeassistant_bridges(config)
     await _start_cloud_api_service(config)
+    await _start_connectors(config)
     await _start_watchdog_and_scheduler(config)
     await _start_metrics_and_tracing(config)
 
