@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -90,6 +91,9 @@ class HomeAssistantSettings:
     local_host: str = "127.0.0.1"
     local_port: int = 1883
     node_id: str = "ride_the_api"
+    # Secondi fra due letture dello stato (0 = solo al connect). Il vacuum pubblica quando
+    # cambia, ma non tutto: una lettura periodica tiene l'entita' onesta senza martellare.
+    poll_interval: int = 60
 
 
 class HomeAssistantBridge:
@@ -182,6 +186,10 @@ class HomeAssistantBridge:
             threading.Thread(target=self._run_ha, name="ha-bridge-ha", daemon=True),
             threading.Thread(target=self._run_local, name="ha-bridge-local", daemon=True),
         ]
+        if self.settings.poll_interval > 0:
+            self._threads.append(
+                threading.Thread(target=self._poll_state, name="ha-bridge-poll", daemon=True)
+            )
         for thread in self._threads:
             thread.start()
         self._running = True
@@ -220,6 +228,18 @@ class HomeAssistantBridge:
                 client.disconnect()
             except Exception:  # noqa: BLE001, S110 - best effort on shutdown
                 pass
+
+    def _poll_state(self) -> None:
+        """Ask the device for its state now, then every poll_interval seconds."""
+        interval = max(5, int(self.settings.poll_interval))
+        time.sleep(2)  # let the local client finish connecting
+        while self._running:
+            try:
+                if self._local is not None and self._local.is_connected():
+                    self.read_properties()
+            except Exception as exc:  # noqa: BLE001 - un poll fallito non ferma il bridge
+                logger.debug("Home Assistant bridge: state poll failed: %s", exc)
+            time.sleep(interval)
 
     # ── HA side ──────────────────────────────────────────────────────────────────────────
 

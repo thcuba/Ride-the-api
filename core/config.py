@@ -824,6 +824,7 @@ class HomeAssistantConfig(BaseModel):
     local_host: str = "127.0.0.1"
     local_port: int = 1883
     node_id: str = "ride_the_api"
+    poll_interval: int = 60
     devices: list[HomeAssistantDeviceConfig] = Field(default_factory=list)
 
 
