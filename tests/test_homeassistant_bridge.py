@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from core.config import HomeAssistantConfig, HomeAssistantDeviceConfig
-from core.device_catalog import configure_catalog, get_catalog
+from core.device_catalog import CommandOutcome, configure_catalog, get_catalog
 from core.homeassistant_bridge import (
     DEFAULT_COMMANDS,
     DeviceSpec,
@@ -306,8 +306,8 @@ def test_a_catalog_command_takes_the_same_path_as_a_ha_command() -> None:
     local = _FakeClient()
     bridge._local = local
     bridge._register_in_catalog()
-    ok, _message = get_catalog().command("852498922", "start")
-    assert ok is True
+    outcome, _message = get_catalog().command("852498922", "start")
+    assert outcome is CommandOutcome.OK
     body = json.loads(local.published[0][1])
     assert body["params"]["siid"] == 2
     assert body["from"] == "userIot"

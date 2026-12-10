@@ -18,6 +18,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from adapters.base.models import DeviceCapability
@@ -33,6 +34,37 @@ logger = logging.getLogger(__name__)
 PERSISTED_FIELDS = ("name", "model", "vendor", "protocol", "capabilities")
 
 
+class CommandOutcome(StrEnum):
+    """Perche' un comando e' andato o non e' andato.
+
+    Un consumatore deve poter distinguere "il dispositivo e' spento" da "questo comando non e'
+    supportato" da "non c'e' nessuno che lo sappia mandare": con un solo booleano sono la stessa
+    cosa, e un'automazione non puo' decidere se riprovare.
+    """
+
+    OK = "ok"
+    UNKNOWN_DEVICE = "unknown_device"
+    NO_HANDLER = "no_handler"
+    NOT_SUPPORTED = "not_supported"
+    OFFLINE = "offline"
+    REFUSED = "refused"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+
+
+@dataclass
+class DeviceEvent:
+    """Un fatto puntuale: il ciclo e' finito, la porta si e' aperta.
+
+    Lo stato risponde a "com'e' adesso"; un evento a "e' successo". Come stato, un evento si perde.
+    """
+
+    device_id: str
+    kind: str
+    data: dict[str, Any] = field(default_factory=dict)
+    timestamp: float = field(default_factory=time.time)
+
+
 @dataclass
 class RegisteredDevice:
     """A device as consumers see it: identity, capability, last known state."""
@@ -46,7 +78,7 @@ class RegisteredDevice:
     state: dict[str, Any] = field(default_factory=dict)
     available: bool = False
     last_seen: float = 0.0
-    command_handler: Callable[[str, Any], bool] | None = None
+    command_handler: Callable[[str, Any], Any] | None = None
 
     def supports(self, capability: DeviceCapability) -> bool:
         return capability in self.capabilities
@@ -75,6 +107,8 @@ class DeviceCatalog:
         self._devices: dict[str, RegisteredDevice] = {}
         self._lock = threading.RLock()
         self._persist_path = persist_path
+        self._subscribers: list[Callable[[DeviceEvent], None]] = []
+        self._events: list[DeviceEvent] = []
         self._load()
 
     # ── write ────────────────────────────────────────────────────────────────────────────
@@ -152,18 +186,65 @@ class DeviceCatalog:
     def snapshot(self) -> list[dict[str, Any]]:
         return [device.to_dict(include_handler=True) for device in self.all()]
 
-    def command(self, device_id: str, command: str, value: Any = None) -> tuple[bool, str]:
-        """Send a command through whatever handler the device's adapter installed."""
+    def command(
+        self, device_id: str, command: str, value: Any = None
+    ) -> tuple[CommandOutcome, str]:
+        """Send a command through whatever handler the device's connector installed.
+
+        Il handler puo' rispondere ``True``/``False`` o direttamente un ``CommandOutcome``: chi sa
+        dire *perche'* ha fallito lo dice, gli altri ottengono un esito generico.
+        """
         device = self.get(device_id)
         if device is None:
-            return False, "unknown device"
+            return CommandOutcome.UNKNOWN_DEVICE, "unknown device"
         if device.command_handler is None:
-            return False, "device has no command handler"
+            return CommandOutcome.NO_HANDLER, "device has no command handler"
         try:
-            return bool(device.command_handler(command, value)), "sent"
+            raw = device.command_handler(command, value)
+        except TimeoutError as exc:
+            logger.warning(
+                "Device catalog: command %r on %s timed out: %s", command, device_id, exc
+            )
+            return CommandOutcome.TIMEOUT, str(exc) or "timeout"
         except Exception as exc:  # noqa: BLE001 - a handler must not take the API down
             logger.warning("Device catalog: command %r on %s failed: %s", command, device_id, exc)
-            return False, str(exc)
+            return CommandOutcome.ERROR, str(exc)
+        return _normalise_outcome(raw)
+
+    # ── events ───────────────────────────────────────────────────────────────────────────
+
+    def subscribe(self, callback: Callable[[DeviceEvent], None]) -> None:
+        """Whoever wants to know when something happens subscribes here."""
+        with self._lock:
+            self._subscribers.append(callback)
+
+    def emit_event(self, device_id: str, kind: str, **data: Any) -> DeviceEvent:
+        """Record a punctual fact and tell the subscribers. A failing subscriber is not fatal."""
+        event = DeviceEvent(device_id=device_id, kind=kind, data=data)
+        with self._lock:
+            self._events.append(event)
+            del self._events[:-200]
+            subscribers = list(self._subscribers)
+        logger.info("Device catalog: event %s from %s %s", kind, device_id, data or "")
+        for callback in subscribers:
+            try:
+                callback(event)
+            except Exception:  # noqa: BLE001
+                logger.exception("Device catalog: event subscriber failed")
+        return event
+
+    def recent_events(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            selected = self._events[-limit:]
+        return [
+            {
+                "device_id": event.device_id,
+                "kind": event.kind,
+                "data": event.data,
+                "timestamp": event.timestamp,
+            }
+            for event in selected
+        ]
 
     # ── persistence ──────────────────────────────────────────────────────────────────────
 
@@ -199,6 +280,18 @@ class DeviceCatalog:
                 self.upsert(
                     str(entry["device_id"]), **{k: v for k, v in entry.items() if k != "device_id"}
                 )
+
+
+def _normalise_outcome(raw: Any) -> tuple[CommandOutcome, str]:
+    """Un handler puo' dire quanto vuole; qui si riduce a un esito e a un messaggio."""
+    if isinstance(raw, CommandOutcome):
+        return raw, str(raw)
+    if isinstance(raw, tuple) and len(raw) == 2:  # noqa: PLR2004
+        outcome, message = raw
+        if isinstance(outcome, CommandOutcome):
+            return outcome, str(message)
+        return (CommandOutcome.OK if outcome else CommandOutcome.REFUSED), str(message)
+    return (CommandOutcome.OK, "sent") if raw else (CommandOutcome.REFUSED, "refused")
 
 
 def _persisted_value(device: RegisteredDevice, key: str) -> Any:

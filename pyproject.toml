@@ -91,6 +91,15 @@ mqtt = [
 coap = [
     "aiocoap>=0.4.7",
 ]
+# Devices we talk *to* on the LAN (see core/connectors). Midea appliances speak an
+# encrypted V3 protocol; midea-local (MIT) implements it and is the same library Home
+# Assistant's own integration uses, so the two cannot drift apart.
+midea = [
+    "midea-local>=6.6.0",
+]
+connectors = [
+    "midea-local>=6.6.0",
+]
 modbus = [
     "pymodbus>=3.5.0",
     "pyserial>=3.5",

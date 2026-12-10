@@ -56,6 +56,22 @@ async def list_capabilities() -> JSONResponse:
     return JSONResponse({"capabilities": used})
 
 
+@router.get("/api/ha/connectors")
+async def list_connectors() -> JSONResponse:
+    """Chi sta parlando ai dispositivi, e con che esito: senza questo, un connettore morto tace."""
+    from core import server  # noqa: PLC0415 - lazy, come per gli altri router
+    from core.connectors import report_all  # noqa: PLC0415
+
+    running = getattr(server, "connectors", [])
+    return JSONResponse({"connectors": report_all(running), "count": len(running)})
+
+
+@router.get("/api/ha/events")
+async def list_events(limit: int = 20) -> JSONResponse:
+    """Gli ultimi fatti puntuali (un ciclo finito, una porta aperta), non lo stato."""
+    return JSONResponse({"events": _catalog().recent_events(limit)})
+
+
 @router.post("/api/ha/devices/{device_id}/command")
 async def send_command(device_id: str, request: Request) -> JSONResponse:
     """Send one command to a device through its adapter's handler.
@@ -71,12 +87,18 @@ async def send_command(device_id: str, request: Request) -> JSONResponse:
     command = body.get("command")
     if not command:
         return JSONResponse({"success": False, "error": "no command"}, status_code=400)
-    catalog = _catalog()
-    if catalog.get(device_id) is None:
-        return JSONResponse({"success": False, "error": "unknown device"}, status_code=404)
-    ok, message = catalog.command(device_id, str(command), body.get("value"))
-    logger.info("API: command %r on %s -> %s", command, device_id, "ok" if ok else message)
-    status = 200 if ok else 409
+    from core.device_catalog import CommandOutcome  # noqa: PLC0415
+
+    outcome, message = _catalog().command(device_id, str(command), body.get("value"))
+    ok = outcome is CommandOutcome.OK
+    logger.info("API: comando %r su %s -> %s", command, device_id, outcome)
+    status = 200 if ok else (404 if outcome is CommandOutcome.UNKNOWN_DEVICE else 409)
     return JSONResponse(
-        {"success": ok, "message": message, "device_id": device_id}, status_code=status
+        {
+            "success": ok,
+            "outcome": str(outcome),
+            "message": message,
+            "device_id": device_id,
+        },
+        status_code=status,
     )
