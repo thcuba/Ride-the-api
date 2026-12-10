@@ -108,6 +108,7 @@ class HomeAssistantBridge:
         self._running = False
         self._command_sequence = 0
         self._message_sequence = 0
+        self._mid_base = int(time.time()) * 1000
         self.state: dict[str, Any] = {}
 
     # ── topics ───────────────────────────────────────────────────────────────────────────
@@ -386,7 +387,7 @@ class HomeAssistantBridge:
         self._message_sequence += 1
         did = _as_int(self.device.device_id)
         envelope: dict[str, Any] = {
-            "mid": self._message_sequence,
+            "mid": self._mid_base + self._message_sequence,
             "did": did if did is not None else self.device.device_id,
             "id": request_id,
             "method": method,

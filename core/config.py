@@ -828,6 +828,41 @@ class HomeAssistantConfig(BaseModel):
     devices: list[HomeAssistantDeviceConfig] = Field(default_factory=list)
 
 
+class CloudApiDeviceConfig(BaseModel):
+    """A device as the vendor cloud API will describe it."""
+
+    device_id: str
+    name: str = "Robot"
+    # masterUid: must be the uid the device puts in its own topics, or the integration
+    # subscribes to a topic nobody writes to.
+    uid: str = ""
+    model: str = ""
+    region: str = "eu"
+    ver: str = ""
+    mac: str = "00:00:00:00:00:00"
+
+
+class CloudApiConfig(BaseModel):
+    """The vendor HTTP cloud API, for Home Assistant integrations that expect one.
+
+    Off by default. ``broker_host`` is what the integration is told to connect to
+    (``bindDomain``): our own broker, so state needs no translation.
+    """
+
+    enabled: bool = False
+    host: str = "0.0.0.0"
+    port: int = 13267
+    cert_file: str = ""
+    key_file: str = ""
+    api_host: str = ""
+    broker_host: str = ""
+    broker_port: int = 1883
+    relay_host: str = "127.0.0.1"
+    relay_port: int = 1883
+    command_timeout: float = 15.0
+    devices: list[CloudApiDeviceConfig] = Field(default_factory=list)
+
+
 class Config(BaseModel):
     core: CoreConfig = Field(default_factory=CoreConfig)
     buffer: BufferConfig = Field(default_factory=BufferConfig)
@@ -847,6 +882,7 @@ class Config(BaseModel):
     protocol_servers: ProtocolServersConfig = Field(default_factory=ProtocolServersConfig)
     tls_frontend: TLSFrontendConfig = Field(default_factory=TLSFrontendConfig)
     homeassistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
+    cloud_api: CloudApiConfig = Field(default_factory=CloudApiConfig)
     connection_watchdog: ConnectionWatchdogConfig = Field(default_factory=ConnectionWatchdogConfig)
 
     @model_validator(mode="before")

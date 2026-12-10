@@ -225,8 +225,10 @@ def test_a_command_reaches_the_device_control_topic() -> None:
     assert body["params"] == {"siid": 2, "aiid": 1, "in": []}
     assert body["from"] == "userIot"
     assert body["did"] == 852498922
-    assert body["mid"] == 1
     assert body["id"] == 1
+    # mid derivato dal tempo: un contatore che riparte da 1 a ogni processo collide con
+    # quello degli altri publisher e il device ignora il comando
+    assert body["mid"] > 1_000_000_000_000
 
 
 def test_each_message_has_its_own_mid() -> None:
@@ -237,7 +239,7 @@ def test_each_message_has_its_own_mid() -> None:
     bridge.handle_command("pause")
     mids = [json.loads(payload)["mid"] for _t, payload, _q, _r in local.published]
     ids = [json.loads(payload)["id"] for _t, payload, _q, _r in local.published]
-    assert mids == [1, 2]
+    assert mids[1] == mids[0] + 1  # crescente di uno
     assert ids == [1, 2]
 
 
