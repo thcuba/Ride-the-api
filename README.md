@@ -166,6 +166,11 @@ For local Ollama (use a model that is **actually installed**: check with `ollama
 
 MIT
 
+Home Assistant can also consume the catalog directly, as an integration that ships **in this same
+repository** (`custom_components/ride_the_api/`): config flow from the UI, entities typed by
+capability, installable with HACS. See
+[`docs/homeassistant-integration.md`](docs/homeassistant-integration.md).
+
 Devices that expect to be called instead of hosted — Midea on the LAN, or an appliance an existing
 Home Assistant integration already speaks — go through **connectors**: see
 [`docs/connectors.md`](docs/connectors.md). Adding a family of devices does not mean editing the
