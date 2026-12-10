@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from adapters.base.models import DeviceCapability
 from core.connectors.base import ConnectorBase, ConnectorKind
+from core.connectors.registry import register_connector
 from core.device_catalog import CommandOutcome, get_catalog
 
 if TYPE_CHECKING:
@@ -287,3 +288,47 @@ _COMMANDS: dict[str, Callable[[Any, Any], None]] = {
     "set_swing": lambda device, value: device.set_attribute(swing_vertical=bool(value)),
     "set_target_temperature": _temperature,
 }
+
+
+@register_connector("midea")
+def _from_config(section: Any) -> MideaConnector | None:
+    """Build from the ``connectors.midea`` section, skipping what cannot work.
+
+    Un dispositivo senza ``token``/``key`` non risponde a niente su un V3, quindi viene saltato con
+    il motivo nel log invece di essere registrato e mai funzionante.
+    """
+    if not getattr(section, "enabled", False) or not getattr(section, "devices", None):
+        return None
+    from core.config import MissingSecretError, resolve_env_reference  # noqa: PLC0415
+
+    specs = []
+    for device in section.devices:
+        if not device.token or not device.key:
+            logger.warning(
+                "Midea: %s senza token/key, saltato (un V3 non risponde senza)", device.device_id
+            )
+            continue
+        try:
+            token = str(resolve_env_reference(device.token))
+            key = str(resolve_env_reference(device.key))
+        except MissingSecretError as exc:
+            # il messaggio nomina la variabile, mai il contenuto
+            logger.warning("Midea: %s saltato: %s", device.device_id, exc)
+            continue
+        specs.append(
+            MideaDeviceSpec(
+                device_id=device.device_id,
+                ip=device.ip,
+                token=token,
+                key=key,
+                name=device.name,
+                port=device.port,
+                device_type=device.device_type,
+                protocol=device.protocol,
+                model=device.model,
+                subtype=device.subtype,
+                customize=device.customize,
+                poll_interval=device.poll_interval,
+            )
+        )
+    return MideaConnector(specs) if specs else None

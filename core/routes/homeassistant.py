@@ -11,6 +11,7 @@ pretending the command was sent.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -64,6 +65,18 @@ async def list_connectors() -> JSONResponse:
 
     running = getattr(server, "connectors", [])
     return JSONResponse({"connectors": report_all(running), "count": len(running)})
+
+
+@router.get("/api/ha/discover")
+async def discover_devices(subnet: str | None = None) -> JSONResponse:
+    """Cosa c'è in rete, senza credenziali: il primo passo per chi non sa cosa configurare.
+
+    Il broadcast non richiede una subnet; lo scan delle porte sì, e viene limitato.
+    """
+    from core.connectors.discovery import discover  # noqa: PLC0415
+
+    result = await asyncio.to_thread(discover, subnet)
+    return JSONResponse(result)
 
 
 @router.get("/api/ha/events")
