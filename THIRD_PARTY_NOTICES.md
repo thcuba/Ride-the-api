@@ -44,6 +44,8 @@ SOFTWARE.
 | --- | --- | --- |
 | `core/safety.py` | `mova_local/guard.py` (rules R1–R4) | The "validate and return a canonical copy" contract: a caller must publish only the copy the gate produced, so unvalidated keys cannot reach a device. Reduced to the mechanism — the rules themselves are declared per device. |
 | `core/dedup.py` | `mova_local/guard.py` (duplicate-request cache) | The short-window request-id cache that makes a retry a repeat answer instead of a second command. |
+| `core/mqtt_discovery.py` | `mova_local/discovery.py` | The Home Assistant MQTT discovery topic layout (`{prefix}/{platform}/{node_id}/{object_id}/config`) and the retained-publish convention. The transport is `paho-mqtt`, not a hand-rolled codec, and the payloads are built from Ride-the-API's own entity descriptors. |
+| `core/entity_model.py` | `mova_local/entities.py` | The idea that a device's capabilities, not its brand, decide which Home Assistant platforms it gets. The capability vocabulary and the descriptor shape are Ride-the-API's own. |
 
 ### What was deliberately not borrowed
 

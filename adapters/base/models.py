@@ -69,6 +69,19 @@ class DeviceCapability(StrEnum):
     # lavatrice che lava. Il nome dice cosa promette, non che cosa sia il prodotto.
     CLEANING_CONTROL = "cleaning_control"
     BATTERY_MONITORING = "battery_monitoring"
+    # Vocabolario per cio' che non e' clima ne' pulizia. Ogni voce dice cosa il dispositivo
+    # promette, mai che marca sia: un adapter nuovo dichiara queste, non un tipo di prodotto.
+    VACUUM = "vacuum"
+    MOP = "mop"
+    DOCK_CONTROL = "dock_control"
+    COVER_CONTROL = "cover_control"
+    LIGHT_CONTROL = "light_control"
+    MEDIA_CONTROL = "media_control"
+    LOCK_CONTROL = "lock_control"
+    CAMERA = "camera"
+    POSITION = "position"
+    BATTERY = "battery"
+    GENERIC = "generic"
 
 
 @dataclass
@@ -83,6 +96,9 @@ class DeviceInfo:
     name: str | None = None
     location: str | None = None
     capabilities: list[DeviceCapability] = field(default_factory=list)
+    # Cio' che il dispositivo dichiara di saper fare, oltre alle capability: i modi HVAC
+    # supportati, la lista delle velocita', il modello. Il catalogo lo legge, non lo inventa.
+    attributes: dict[str, Any] = field(default_factory=dict)
     # Vendor-specific raw data
     vendor_data: dict[str, Any] = field(default_factory=dict)
 
@@ -103,6 +119,9 @@ class DeviceState:
     fan_speed: str | None = None  # low, medium, high, auto
     swing_mode: str | None = None
     on_off: bool | None = None
+    # Canale generico: tutto cio' che non e' clima (batteria, posizione, luminosita', stato di
+    # pulizia). Senza questo, un dispositivo non-HVAC non avrebbe dove mettere il suo stato.
+    attributes: dict[str, Any] = field(default_factory=dict)
     # Vendor-specific extensions
     vendor_data: dict[str, Any] = field(default_factory=dict)
     # Metadata

@@ -1,0 +1,27 @@
+send_command:
+  name: Send command
+  description: Send a raw command to a device through the Ride-the-API hub.
+  fields:
+    device_id:
+      name: Device ID
+      description: The hub device id.
+      required: true
+      example: "living_room_ac"
+      selector:
+        text:
+    command:
+      name: Command
+      description: >-
+        A hub command verb (turn_on, set_temperature, start, dock, ...) or
+        "custom" to pass params through untouched.
+      required: true
+      example: "set_temperature"
+      selector:
+        text:
+    params:
+      name: Parameters
+      description: Command parameters, forwarded to the adapter.
+      required: false
+      example: '{"temperature": 22}'
+      selector:
+        object:
