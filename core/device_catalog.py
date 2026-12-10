@@ -97,10 +97,9 @@ class DeviceCatalog:
                         changed = True
                 elif key == "command_handler":
                     device.command_handler = value
-                elif hasattr(device, key) and key != "device_id":
-                    if getattr(device, key) != value:
-                        setattr(device, key, value)
-                        changed = True
+                elif hasattr(device, key) and key != "device_id" and getattr(device, key) != value:
+                    setattr(device, key, value)
+                    changed = True
             if created:
                 logger.info(
                     "Device catalog: %s (%d capability/ies: %s)",
