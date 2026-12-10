@@ -45,6 +45,7 @@ from core.database import (
     RelayedConnection,
     init_db_manager,
 )
+from core.device_catalog import configure_catalog
 from core.dns_discovery import DNSDiscoveryRecorder, get_dns_recorder, set_dns_recorder
 from core.dns_server import get_dns_interceptor
 from core.homeassistant_bridge import DeviceSpec, HomeAssistantBridge, HomeAssistantSettings
@@ -108,6 +109,7 @@ from core.resilience import AutoSwitchScheduler
 from core.routes import (
     devices_router,
     dns_router,
+    homeassistant_router,
     llm_router,
     patterns_router,
     protocols_router,
@@ -357,6 +359,9 @@ async def _init_core_runtime(config: Config) -> None:
 
     data_dir = Path(config.core.device_db_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
+    # identity and capabilities survive a restart; live state does not (a stale value is worse
+    # than no value)
+    configure_catalog(data_dir / "device_catalog.json")
 
     db_manager = init_db_manager(
         core_db_url=config.core.database_url,
@@ -902,6 +907,8 @@ app.include_router(llm_router)
 app.include_router(system_router)
 
 app.include_router(webui_router)
+
+app.include_router(homeassistant_router)
 
 # The resilience endpoints (/api/independence/...) register themselves straight onto
 # the app instead of living in a router, so they need an explicit call. Without it the

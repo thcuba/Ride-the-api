@@ -11,7 +11,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from core.config import HomeAssistantConfig, HomeAssistantDeviceConfig
+from core.device_catalog import configure_catalog, get_catalog
 from core.homeassistant_bridge import (
     DEFAULT_COMMANDS,
     DeviceSpec,
@@ -273,3 +276,50 @@ def test_a_reply_from_the_device_updates_the_state() -> None:
     assert bridge.absorb_device_payload(reply) is True
     assert bridge.state["battery_level"] == 100
     assert bridge.state["vacuum_state"] == 14
+
+
+# ── the catalog: the same device seen without Home Assistant in the middle ────────────────
+
+
+@pytest.fixture
+def catalog(tmp_path: Any) -> Any:
+    return configure_catalog(tmp_path / "catalog.json")
+
+
+@pytest.mark.usefixtures("catalog")
+def test_the_bridge_registers_the_device_in_the_catalog() -> None:
+    """Se il dispositivo vive solo nel bridge, esiste solo per Home Assistant."""
+    _bridge()._register_in_catalog()
+    device = get_catalog().get("852498922")
+    assert device is not None
+    assert device.name == "MOVA E30 Ultra"
+    capabilities = device.to_dict()["capabilities"]
+    assert "cleaning_control" in capabilities
+    assert "fan_speed_control" in capabilities
+    assert device.to_dict(include_handler=True)["has_command_handler"] is True
+
+
+@pytest.mark.usefixtures("catalog")
+def test_a_catalog_command_takes_the_same_path_as_a_ha_command() -> None:
+    """Chi comanda dal catalogo non deve avere un percorso diverso da chi comanda da HA."""
+    bridge = _bridge()
+    local = _FakeClient()
+    bridge._local = local
+    bridge._register_in_catalog()
+    ok, _message = get_catalog().command("852498922", "start")
+    assert ok is True
+    body = json.loads(local.published[0][1])
+    assert body["params"]["siid"] == 2
+    assert body["from"] == "userIot"
+
+
+@pytest.mark.usefixtures("catalog")
+def test_the_state_reaches_the_catalog_with_standard_names() -> None:
+    bridge = _bridge()
+    bridge.absorb_device_payload(
+        {"data": {"method": "properties_changed", "params": [{"siid": 3, "piid": 1, "value": 87}]}}
+    )
+    bridge.publish_state()
+    device = get_catalog().get("852498922")
+    assert device is not None
+    assert device.state["battery_level"] == 87

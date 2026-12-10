@@ -1,0 +1,82 @@
+"""What a consumer reads instead of learning a protocol.
+
+Home Assistant (or a webhook, or anything later) should not know whether a device speaks
+JSON-over-MQTT, Modbus or a vendor cloud. It asks this API what devices exist, what each can do,
+and what it last reported — then decides how to present them.
+
+Deliberately read-mostly and vendor-free: the only write is a command, and it goes through
+whatever handler the device's adapter installed. A device with no handler says so instead of
+pretending the command was sent.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
+
+
+def _catalog() -> Any:
+    """Import lazily: importing the catalog at module level drags the adapters in and breaks
+    the initialisation order of ``core.routes`` (circular import on ``resilience``)."""
+    from core.device_catalog import get_catalog  # noqa: PLC0415
+
+    return get_catalog()
+
+
+router = APIRouter(tags=["homeassistant"])
+
+
+@router.get("/api/ha/devices")
+async def list_devices() -> JSONResponse:
+    """Every known device, with capabilities and last known state."""
+    catalog = _catalog()
+    return JSONResponse({"devices": catalog.snapshot(), "count": len(catalog.all())})
+
+
+@router.get("/api/ha/devices/{device_id}")
+async def get_device(device_id: str) -> JSONResponse:
+    device = _catalog().get(device_id)
+    if device is None:
+        return JSONResponse({"error": "unknown device", "device_id": device_id}, status_code=404)
+    return JSONResponse(device.to_dict(include_handler=True))
+
+
+@router.get("/api/ha/capabilities")
+async def list_capabilities() -> JSONResponse:
+    """Which capabilities are actually in use, so a consumer can plan its entities."""
+    used: dict[str, list[str]] = {}
+    for device in _catalog().all():
+        for capability in device.capabilities:
+            used.setdefault(str(capability), []).append(device.device_id)
+    return JSONResponse({"capabilities": used})
+
+
+@router.post("/api/ha/devices/{device_id}/command")
+async def send_command(device_id: str, request: Request) -> JSONResponse:
+    """Send one command to a device through its adapter's handler.
+
+    ``{"command": "start"}`` or ``{"command": "set_target_temperature", "value": 40}``.
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - a malformed body is not a reason to crash
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    command = body.get("command")
+    if not command:
+        return JSONResponse({"success": False, "error": "no command"}, status_code=400)
+    catalog = _catalog()
+    if catalog.get(device_id) is None:
+        return JSONResponse({"success": False, "error": "unknown device"}, status_code=404)
+    ok, message = catalog.command(device_id, str(command), body.get("value"))
+    logger.info("API: command %r on %s -> %s", command, device_id, "ok" if ok else message)
+    status = 200 if ok else 409
+    return JSONResponse(
+        {"success": ok, "message": message, "device_id": device_id}, status_code=status
+    )
