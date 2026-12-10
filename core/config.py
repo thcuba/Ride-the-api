@@ -795,6 +795,38 @@ class ConnectionWatchdogConfig(BaseModel):
     cooldown: int = 600  # seconds to wait before allowing another restart
 
 
+class HomeAssistantDeviceConfig(BaseModel):
+    """One device to expose to Home Assistant.
+
+    ``state_properties`` and ``commands`` are the deployment's facts: which ``siid``/``piid``
+    carries the battery, which ``siid``/``aiid`` starts a cleaning. They are not derivable and
+    are not guessed — an unmapped command is refused rather than sent to the hardware.
+    """
+
+    device_id: str
+    name: str = "Vacuum"
+    uid: str = ""
+    model: str = ""
+    region: str = ""
+    state_properties: dict[str, str] = Field(default_factory=dict)
+    commands: dict[str, dict[str, int]] = Field(default_factory=dict)
+
+
+class HomeAssistantConfig(BaseModel):
+    """Expose locally-intercepted devices to Home Assistant via MQTT discovery."""
+
+    enabled: bool = False
+    host: str = ""
+    port: int = 1883
+    username: str | None = None
+    password: str | None = None
+    discovery_prefix: str = "homeassistant"
+    local_host: str = "127.0.0.1"
+    local_port: int = 1883
+    node_id: str = "ride_the_api"
+    devices: list[HomeAssistantDeviceConfig] = Field(default_factory=list)
+
+
 class Config(BaseModel):
     core: CoreConfig = Field(default_factory=CoreConfig)
     buffer: BufferConfig = Field(default_factory=BufferConfig)
@@ -813,6 +845,7 @@ class Config(BaseModel):
     tls_decrypt: TLSDecryptConfig = Field(default_factory=TLSDecryptConfig)
     protocol_servers: ProtocolServersConfig = Field(default_factory=ProtocolServersConfig)
     tls_frontend: TLSFrontendConfig = Field(default_factory=TLSFrontendConfig)
+    homeassistant: HomeAssistantConfig = Field(default_factory=HomeAssistantConfig)
     connection_watchdog: ConnectionWatchdogConfig = Field(default_factory=ConnectionWatchdogConfig)
 
     @model_validator(mode="before")

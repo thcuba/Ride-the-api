@@ -15,7 +15,7 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -46,6 +46,7 @@ from core.database import (
 )
 from core.dns_discovery import DNSDiscoveryRecorder, get_dns_recorder, set_dns_recorder
 from core.dns_server import get_dns_interceptor
+from core.homeassistant_bridge import DeviceSpec, HomeAssistantBridge, HomeAssistantSettings
 from core.llm_decipher import LLMDecipherService, get_llm_decipher
 from core.logging_config import get_log_level, setup_logging
 from core.modification import get_modification_engine
@@ -275,6 +276,7 @@ cert_manager: CertManager | None = None
 auto_switch_scheduler: AutoSwitchScheduler | None = None
 
 tls_frontend: TLSFrontend | None = None
+homeassistant_bridges: list[HomeAssistantBridge] = []
 
 metrics_server: MetricsServer | None = None
 
@@ -456,6 +458,55 @@ async def _start_tls_frontend_service(config: Config) -> None:
         tls_frontend = await start_tls_frontend(section)
     except Exception:
         logger.exception("Failed to start TLS frontend; pinned devices stay on their cloud")
+
+
+async def _start_homeassistant_bridges(config: Config) -> None:
+    """Expose intercepted devices to Home Assistant over MQTT discovery.
+
+    Runs after the protocol servers for the same reason as the TLS frontend: the bridge sends
+    commands on the local broker, so that broker must already be listening.
+    """
+    section = getattr(config, "homeassistant", None)
+    if section is None or not getattr(section, "enabled", False):
+        return
+    if not section.devices:
+        logger.warning("homeassistant.enabled is set but no device is listed: nothing to expose")
+        return
+
+    settings = HomeAssistantSettings(
+        host=section.host,
+        port=int(section.port),
+        username=section.username,
+        password=section.password,
+        discovery_prefix=section.discovery_prefix,
+        local_host=section.local_host,
+        local_port=int(section.local_port),
+        node_id=section.node_id,
+    )
+    for device_config in section.devices:
+        overrides: dict[str, Any] = {}
+        if device_config.state_properties:
+            overrides["state_properties"] = dict(device_config.state_properties)
+        if device_config.commands:
+            overrides["commands"] = {
+                key: dict(value) for key, value in device_config.commands.items()
+            }
+        spec = DeviceSpec(
+            device_id=device_config.device_id,
+            name=device_config.name,
+            uid=device_config.uid,
+            model=device_config.model,
+            region=device_config.region,
+            **overrides,
+        )
+        bridge = HomeAssistantBridge(settings, spec)
+        try:
+            if bridge.start():
+                homeassistant_bridges.append(bridge)
+        except Exception:
+            logger.exception(
+                "Failed to start the Home Assistant bridge for %s", device_config.device_id
+            )
 
 
 async def _start_protocol_servers(config: Config) -> None:
@@ -687,6 +738,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     await _start_dns_and_config_watch(config)
     await _start_protocol_servers(config)
     await _start_tls_frontend_service(config)
+    await _start_homeassistant_bridges(config)
     await _start_watchdog_and_scheduler(config)
     await _start_metrics_and_tracing(config)
 

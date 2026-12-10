@@ -1,0 +1,390 @@
+"""Expose a locally-intercepted device to Home Assistant over MQTT discovery.
+
+Home Assistant already speaks MQTT, so the shortest honest path between it and a device we have
+taken over from its cloud is *not* a custom integration: publish a discovery document, keep a
+state topic up to date, and listen on a command topic. HA then shows a normal entity and knows
+nothing about the vendor protocol — which is the whole point, because the protocol is our
+problem, not HA's.
+
+Two connections, and they are not interchangeable:
+
+* a client on the **Home Assistant broker** (discovery, state, commands in);
+* a client on the **local broker**, which is where the device actually is. Commands are sent
+  there as the calls the device already understands.
+
+Nothing here invents identifiers: the ``siid``/``aiid`` pairs for commands and the
+``siid``/``piid`` pairs for state come from configuration, because on this hardware those
+numbers are per-model facts nobody can derive.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from dataclasses import dataclass, field
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+try:
+    import paho.mqtt.client as mqtt
+
+    HAS_PAHO = True
+except ImportError:  # pragma: no cover - import-time only
+    HAS_PAHO = False
+
+# Property identifiers reported as state. Keys are (siid, piid) rendered as "siid.piid".
+DEFAULT_STATE_PROPERTIES: dict[str, str] = {
+    "3.1": "battery_level",
+    "4.1": "vacuum_state",
+    "4.4": "fan_speed",
+}
+
+# Vacuum commands HA may send, mapped to the device's own action identifiers.
+DEFAULT_COMMANDS: dict[str, dict[str, int]] = {
+    "start": {"siid": 2, "aiid": 1},
+    "pause": {"siid": 2, "aiid": 2},
+    "stop": {"siid": 4, "aiid": 2},
+    "return_to_base": {"siid": 3, "aiid": 1},
+}
+
+VACUUM_STATES = {"idle", "cleaning", "paused", "returning", "docked", "error"}
+
+
+@dataclass
+class DeviceSpec:
+    """One device to expose. Identifiers are facts from the deployment, not guesses."""
+
+    device_id: str
+    name: str = "Vacuum"
+    uid: str = ""
+    model: str = ""
+    region: str = ""
+    state_properties: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_STATE_PROPERTIES))
+    commands: dict[str, dict[str, int]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in DEFAULT_COMMANDS.items()}
+    )
+
+    @property
+    def status_topic(self) -> str:
+        return f"/status/{self.device_id}/{self.uid}/{self.model}/{self.region}/"
+
+    @property
+    def control_topic(self) -> str:
+        return f"/ctrl/{self.device_id}/"
+
+
+@dataclass
+class HomeAssistantSettings:
+    host: str = ""
+    port: int = 1883
+    username: str | None = None
+    password: str | None = None
+    discovery_prefix: str = "homeassistant"
+    local_host: str = "127.0.0.1"
+    local_port: int = 1883
+    node_id: str = "ride_the_api"
+
+
+class HomeAssistantBridge:
+    """Publishes discovery and state to HA, forwards HA commands to the device."""
+
+    def __init__(self, settings: HomeAssistantSettings, device: DeviceSpec) -> None:
+        self.settings = settings
+        self.device = device
+        self._ha: Any = None
+        self._local: Any = None
+        self._threads: list[threading.Thread] = []
+        self._running = False
+        self._command_sequence = 0
+        self.state: dict[str, Any] = {}
+
+    # ── topics ───────────────────────────────────────────────────────────────────────────
+
+    def _base(self) -> str:
+        return (
+            f"{self.settings.discovery_prefix}/vacuum/"
+            f"{self.settings.node_id}_{self.device.device_id}"
+        )
+
+    def discovery_topic(self) -> str:
+        return f"{self._base()}/config"
+
+    def state_topic(self) -> str:
+        return f"{self._base()}/state"
+
+    def command_topic(self) -> str:
+        return f"{self._base()}/command"
+
+    def discovery_document(self) -> dict[str, Any]:
+        """The MQTT vacuum discovery document HA expects."""
+        document: dict[str, Any] = {
+            "name": self.device.name,
+            "unique_id": f"{self.settings.node_id}_{self.device.device_id}",
+            "device": {
+                "identifiers": [f"{self.settings.node_id}_{self.device.device_id}"],
+                "name": self.device.name,
+                "manufacturer": "ride-the-api",
+                "model": self.device.model or "local cloud replacement",
+            },
+            "availability_topic": f"{self._base()}/availability",
+            "payload_available": "online",
+            "payload_not_available": "offline",
+            "state_topic": self.state_topic(),
+            "command_topic": self.command_topic(),
+            "supported_features": ["start", "stop", "pause", "return_home", "fan_speed"],
+            "fan_speed_list": ["quiet", "standard", "strong", "turbo"],
+        }
+        return document
+
+    # ── lifecycle ────────────────────────────────────────────────────────────────────────
+
+    def start(self) -> bool:
+        """Connect both clients and announce the entity. Idempotent."""
+        if not HAS_PAHO:
+            logger.warning("Home Assistant bridge needs paho-mqtt")
+            return False
+        if self._running:
+            return True
+        if not self.settings.host:
+            logger.warning("Home Assistant bridge: no broker configured")
+            return False
+
+        self._ha = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2, client_id=f"rideapi-ha-{self.device.device_id}"
+        )
+        if self.settings.username:
+            self._ha.username_pw_set(self.settings.username, self.settings.password or "")
+        self._ha.on_connect = self._on_ha_connect
+        self._ha.on_message = self._on_ha_message
+        self._ha.will_set(f"{self._base()}/availability", "offline", retain=True)
+
+        self._local = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2, client_id=f"rideapi-local-{self.device.device_id}"
+        )
+        self._local.on_connect = self._on_local_connect
+        self._local.on_message = self._on_local_message
+
+        self._threads = [
+            threading.Thread(target=self._run_ha, name="ha-bridge-ha", daemon=True),
+            threading.Thread(target=self._run_local, name="ha-bridge-local", daemon=True),
+        ]
+        for thread in self._threads:
+            thread.start()
+        self._running = True
+        logger.info(
+            "Home Assistant bridge: exposing %s on %s:%d (entity %s)",
+            self.device.device_id,
+            self.settings.host,
+            self.settings.port,
+            self.discovery_topic(),
+        )
+        return True
+
+    def _run_ha(self) -> None:
+        try:
+            self._ha.connect_async(self.settings.host, self.settings.port, keepalive=30)
+            self._ha.loop_forever(retry_first_connection=True)
+        except Exception as exc:  # noqa: BLE001 - a bridge must never take the process down
+            logger.warning("Home Assistant bridge: HA connection stopped: %s", exc)
+
+    def _run_local(self) -> None:
+        try:
+            self._local.connect_async(
+                self.settings.local_host, self.settings.local_port, keepalive=30
+            )
+            self._local.loop_forever(retry_first_connection=True)
+        except Exception as exc:  # noqa: BLE001 - same
+            logger.warning("Home Assistant bridge: local connection stopped: %s", exc)
+
+    def stop(self) -> None:
+        self._running = False
+        for client in (self._ha, self._local):
+            if client is None:
+                continue
+            try:
+                client.publish(f"{self._base()}/availability", "offline", retain=True)
+                client.disconnect()
+            except Exception:  # noqa: BLE001, S110 - best effort on shutdown
+                pass
+
+    # ── HA side ──────────────────────────────────────────────────────────────────────────
+
+    def _on_ha_connect(
+        self, client: Any, _userdata: Any, _flags: Any, rc: Any, _properties: Any = None
+    ) -> None:
+        if getattr(rc, "value", rc) != 0:
+            logger.warning("Home Assistant bridge: broker refused the connection (%s)", rc)
+            return
+        client.publish(
+            self.discovery_topic(), json.dumps(self.discovery_document()), qos=1, retain=True
+        )
+        client.publish(f"{self._base()}/availability", "online", qos=1, retain=True)
+        if self.state:
+            client.publish(self.state_topic(), json.dumps(self.state), qos=1, retain=True)
+        client.subscribe(self.command_topic(), qos=1)
+        logger.info(
+            "Home Assistant bridge: discovery published, listening on %s", self.command_topic()
+        )
+
+    def _on_ha_message(self, _client: Any, _userdata: Any, msg: Any) -> None:
+        command = msg.payload.decode("utf-8", "replace").strip()
+        if not command:
+            return
+        if command.startswith("set_fan_speed:"):
+            self.set_fan_speed(command.split(":", 1)[1].strip())
+            return
+        self.handle_command(command)
+
+    # ── device side ──────────────────────────────────────────────────────────────────────
+
+    def _on_local_connect(
+        self, client: Any, _userdata: Any, _flags: Any, rc: Any, _properties: Any = None
+    ) -> None:
+        if getattr(rc, "value", rc) != 0:
+            logger.warning("Home Assistant bridge: local broker refused the connection (%s)", rc)
+            return
+        client.subscribe(self.device.status_topic(), qos=1)
+        logger.info(
+            "Home Assistant bridge: watching device state on %s", self.device.status_topic()
+        )
+
+    def _on_local_message(self, _client: Any, _userdata: Any, msg: Any) -> None:
+        try:
+            payload = json.loads(msg.payload)
+        except (ValueError, TypeError):
+            return
+        if not isinstance(payload, dict):
+            return
+        if self.absorb_device_payload(payload):
+            self.publish_state()
+
+    # ── state ────────────────────────────────────────────────────────────────────────────
+
+    def absorb_device_payload(self, payload: dict[str, Any]) -> bool:
+        """Fold a device message into the state we show. Returns True when something changed."""
+        inner = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        changed = False
+
+        method = inner.get("method")
+        if method == "properties_changed":
+            for item in inner.get("params") or []:
+                if isinstance(item, dict):
+                    changed |= self._absorb_property(
+                        item.get("siid"), item.get("piid"), item.get("value")
+                    )
+        elif method == "props":
+            for key, value in (inner.get("params") or {}).items():
+                if isinstance(key, str) and "." in key:
+                    siid, _, piid = key.partition(".")
+                    changed |= self._absorb_property(_as_int(siid), _as_int(piid), value)
+        elif method == "local.time":
+            return False
+        return changed
+
+    def _absorb_property(self, siid: Any, piid: Any, value: Any) -> bool:
+        key = f"{siid}.{piid}"
+        name = self.device.state_properties.get(key)
+        if name is None:
+            return False
+        previous = self.state.get(name)
+        self.state[name] = value
+        if name == "vacuum_state":
+            self.state["state"] = _ha_vacuum_state(value)
+        return previous != value
+
+    def publish_state(self) -> None:
+        if self._ha is None or not self.state:
+            return
+        try:
+            self._ha.publish(self.state_topic(), json.dumps(self.state), qos=1, retain=True)
+        except Exception as exc:  # noqa: BLE001 - state must never crash the bridge
+            logger.debug("Home Assistant bridge: state publish failed: %s", exc)
+
+    # ── commands ─────────────────────────────────────────────────────────────────────────
+
+    def handle_command(self, command: str) -> bool:
+        """Send one HA vacuum command to the device. Unknown commands are refused, not guessed."""
+        action = self.device.commands.get(command)
+        if action is None:
+            logger.warning(
+                "Home Assistant bridge: command %r has no action mapped for this model; refusing",
+                command,
+            )
+            return False
+        return self.send_action(action.get("siid"), action.get("aiid"))
+
+    def set_fan_speed(self, speed: str) -> bool:
+        """Fan speed is a property write, not an action — only if the deployment mapped it."""
+        write = self.device.commands.get("set_fan_speed")
+        if write is None:
+            logger.warning(
+                "Home Assistant bridge: set_fan_speed is not mapped for this model; refusing"
+            )
+            return False
+        return self.send_action(
+            write.get("siid"), write.get("aiid"), [{"piid": write.get("piid"), "value": speed}]
+        )
+
+    def send_action(self, siid: Any, aiid: Any, params: list[dict[str, Any]] | None = None) -> bool:
+        """Publish one `action` call on the device's control topic."""
+        if self._local is None:
+            return False
+        if siid is None or aiid is None:
+            return False
+        self._command_sequence += 1
+        request_id = self._command_sequence
+        body = {
+            "id": request_id,
+            "data": {
+                "id": request_id,
+                "method": "action",
+                "params": {"siid": siid, "aiid": aiid, "in": params or []},
+            },
+        }
+        try:
+            info = self._local.publish(self.device.control_topic, json.dumps(body), qos=1)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Home Assistant bridge: sending %r failed: %s", body["data"]["params"], exc
+            )
+            return False
+        logger.info(
+            "Home Assistant bridge: sent action siid=%s aiid=%s (id=%d) to %s",
+            siid,
+            aiid,
+            request_id,
+            self.device.control_topic,
+        )
+        return getattr(info, "rc", 0) == 0
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+_STATE_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
+    # Order matters: "returning_to_charge" contains both "return" and "charg", and it is a
+    # returning robot, not a docked one — the more specific intent has to win.
+    (("return",), "returning"),
+    (("pause",), "paused"),
+    (("error", "fault"), "error"),
+    (("clean", "sweep", "mop"), "cleaning"),
+    (("charg", "dock", "sleep"), "docked"),
+)
+
+
+def _ha_vacuum_state(value: Any) -> str:
+    """Map a vendor state onto the vocabulary HA understands; unknown stays idle."""
+    if isinstance(value, str):
+        lowered = value.lower()
+        if lowered in VACUUM_STATES:
+            return lowered
+        for keywords, state in _STATE_KEYWORDS:
+            if any(word in lowered for word in keywords):
+                return state
+    return "idle"
