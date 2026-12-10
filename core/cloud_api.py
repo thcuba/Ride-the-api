@@ -151,6 +151,9 @@ class DeviceRelay:
         self._lock = threading.Lock()
         self._sequence = 0
         self._messages = 0
+        # Un mid che riparte da 1 a ogni processo collide con quello degli altri publisher:
+        # il dispositivo scarta i duplicati e il comando sparisce senza errore.
+        self._mid_base = int(time.time()) * 1000
         self._connected = threading.Event()
 
     # ── connection ───────────────────────────────────────────────────────────────────────
@@ -279,7 +282,7 @@ class DeviceRelay:
         """The device expects a flat envelope: ``data`` is for the other direction."""
         self._messages += 1
         envelope = {
-            "mid": self._messages,
+            "mid": self._mid_base + self._messages,
             "did": self.device.numeric_id,
             "id": request_id,
             "method": method,

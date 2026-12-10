@@ -244,7 +244,9 @@ def test_the_command_envelope_is_flat() -> None:
     assert body["from"] == "userIot"
     assert body["did"] == 852498922
     assert body["id"] == 57
-    assert body["mid"] == 1
+    # mid su base temporale: ripartire da 1 collide con gli altri publisher e il device
+    # scarta il comando come duplicato, senza dire niente
+    assert body["mid"] > 1_000_000_000_000
 
 
 def test_a_repeated_id_is_sent_to_the_hardware_once() -> None:
