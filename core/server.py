@@ -482,6 +482,7 @@ async def _start_homeassistant_bridges(config: Config) -> None:
         local_host=section.local_host,
         local_port=int(section.local_port),
         node_id=section.node_id,
+        poll_interval=int(getattr(section, "poll_interval", 0) or 0),
     )
     for device_config in section.devices:
         overrides: dict[str, Any] = {}
