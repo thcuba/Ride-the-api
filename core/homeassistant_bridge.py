@@ -120,12 +120,14 @@ class HomeAssistantBridge:
     def discovery_document(self) -> dict[str, Any]:
         """The MQTT vacuum discovery document HA expects.
 
-        No ``name`` for the entity on purpose: when both the entity and its device carry the
-        same name, HA concatenates them and the entity ends up called
-        "MOVA E30 Ultra MOVA E30 Ultra". Without it the entity takes the device's name.
+        No ``name`` for the entity on purpose, plus ``has_entity_name``: HA's MQTT vacuum has a
+        default name ("MQTT State Vacuum") and, when the entity carries the same name as its
+        device, it concatenates the two ("MOVA E30 Ultra MOVA E30 Ultra"). With
+        ``has_entity_name`` and no entity name, the entity is simply called like its device.
         """
         document: dict[str, Any] = {
             "unique_id": f"{self.settings.node_id}_{self.device.device_id}",
+            "has_entity_name": True,
             "device": {
                 "identifiers": [f"{self.settings.node_id}_{self.device.device_id}"],
                 "name": self.device.name,
