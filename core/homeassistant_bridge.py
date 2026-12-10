@@ -245,10 +245,8 @@ class HomeAssistantBridge:
         if getattr(rc, "value", rc) != 0:
             logger.warning("Home Assistant bridge: local broker refused the connection (%s)", rc)
             return
-        client.subscribe(self.device.status_topic(), qos=1)
-        logger.info(
-            "Home Assistant bridge: watching device state on %s", self.device.status_topic()
-        )
+        client.subscribe(self.device.status_topic, qos=1)
+        logger.info("Home Assistant bridge: watching device state on %s", self.device.status_topic)
 
     def _on_local_message(self, _client: Any, _userdata: Any, msg: Any) -> None:
         try:

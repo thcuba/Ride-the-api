@@ -155,3 +155,57 @@ def test_discovery_document_is_json_serialisable() -> None:
     """HA receives a JSON document, not a Python repr."""
     document = _bridge().discovery_document()
     assert json.loads(json.dumps(document))["name"] == "MOVA E30 Ultra"
+
+
+class _FakeClient:
+    """Registra cosa il bridge pubblica e sottoscrive; basta a coprire le callback."""
+
+    def __init__(self) -> None:
+        self.subscribed: list[str] = []
+        self.published: list[tuple[str, str, int, bool]] = []
+
+    def subscribe(self, topic: str, qos: int = 0) -> None:  # noqa: ARG002 — firma di paho
+        assert isinstance(topic, str), "il topic deve essere una stringa"
+        assert topic, "topic vuoto"
+        self.subscribed.append(topic)
+
+    def publish(self, topic: str, payload: str, qos: int = 0, retain: bool = False) -> Any:
+        self.published.append((topic, payload, qos, retain))
+        return type("Info", (), {"rc": 0})()
+
+
+def test_local_connect_subscribes_to_the_device_status_topic() -> None:
+    """Il percorso di connessione reale: era rotto (property chiamata come metodo) e i test
+    unitari non lo coprivano."""
+    bridge = _bridge()
+    client = _FakeClient()
+    bridge._on_local_connect(client, None, None, 0)
+    assert client.subscribed == ["/status/852498922/RZ585968/dreame.vacuum.r2427a/eu/"]
+
+
+def test_ha_connect_publishes_discovery_state_and_subscribes_to_commands() -> None:
+    bridge = _bridge()
+    bridge.state = {"battery_level": 91}
+    client = _FakeClient()
+    bridge._on_ha_connect(client, None, None, 0)
+    topics = [topic for topic, _payload, _qos, _retain in client.published]
+    assert "homeassistant/vacuum/ride_the_api_852498922/config" in topics
+    assert "homeassistant/vacuum/ride_the_api_852498922/state" in topics
+    assert "homeassistant/vacuum/ride_the_api_852498922/availability" in topics
+    assert client.subscribed == ["homeassistant/vacuum/ride_the_api_852498922/command"]
+    # la discovery va ritenuta, altrimenti l'entita' sparisce al riavvio di HA
+    retained = {topic for topic, _p, _q, retain in client.published if retain}
+    assert "homeassistant/vacuum/ride_the_api_852498922/config" in retained
+
+
+def test_a_command_reaches_the_device_control_topic() -> None:
+    bridge = _bridge()
+    local = _FakeClient()
+    bridge._local = local
+    assert bridge.handle_command("start") is True
+    topic, payload, qos, _retain = local.published[0]
+    assert topic == "/ctrl/852498922/"
+    assert qos == 1
+    body = json.loads(payload)
+    assert body["data"]["method"] == "action"
+    assert body["data"]["params"] == {"siid": 2, "aiid": 1, "in": []}
