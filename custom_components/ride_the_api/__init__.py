@@ -18,7 +18,7 @@ from .coordinator import RideApiCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.VACUUM]
+PLATFORMS: list[Platform] = [Platform.CLIMATE, Platform.SENSOR, Platform.VACUUM]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry) -> bool:

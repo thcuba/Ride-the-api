@@ -71,3 +71,54 @@ def device_name(device: dict[str, object]) -> str:
 def has_capability(device: dict[str, object], capability: str) -> bool:
     capabilities = device.get("capabilities")
     return isinstance(capabilities, list) and capability in capabilities
+
+
+# ── clima ───────────────────────────────────────────────────────────────────────
+# Le stesse parole del connettore Midea (MODE_NAMES) e di qualunque altro connettore che dichiari
+# mode_control: se un connettore usa un nome diverso, si aggiunge qui e nient'altro.
+HVAC_MODES: tuple[str, ...] = ("auto", "cool", "dry", "heat", "fan_only")
+
+# Un condizionatore non va sotto i 16 ne' sopra i 30: fuori da li' l'utente sta sbagliando stanza.
+MIN_TEMP = 16.0
+MAX_TEMP = 30.0
+
+
+def hvac_mode_for(state: dict[str, object]) -> str | None:
+    """Il modo HVAC per lo stato del catalogo, o None se non lo conosciamo."""
+    mode = state.get("mode")
+    if not isinstance(mode, str):
+        return None
+    normalised = mode.strip().lower()
+    return normalised if normalised in HVAC_MODES else None
+
+
+def supported_hvac_modes(state: dict[str, object]) -> list[str]:
+    modes = state.get("hvac_modes")
+    if isinstance(modes, list):
+        known = [str(mode).lower() for mode in modes]
+        filtered = [mode for mode in known if mode in HVAC_MODES]
+        if filtered:
+            return filtered
+    return list(HVAC_MODES)
+
+
+def _temperature(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value)
+
+
+def current_temperature(state: dict[str, object]) -> float | None:
+    return _temperature(state.get("indoor_temperature", state.get("current_temperature")))
+
+
+def target_temperature(state: dict[str, object]) -> float | None:
+    raw = _temperature(state.get("target_temperature", state.get("temperature")))
+    if raw is None:
+        return None
+    return max(MIN_TEMP, min(MAX_TEMP, raw))
+
+
+def is_on(state: dict[str, object]) -> bool:
+    power = state.get("power")
+    return power is True
