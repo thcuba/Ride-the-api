@@ -74,6 +74,11 @@ class DeviceSpec:
     def control_topic(self) -> str:
         return f"/ctrl/{self.device_id}/"
 
+    @property
+    def reply_topic(self) -> str:
+        """Where the device answers a call. Not ``/status/``: observed on the hardware."""
+        return f"/recv/{self.device_id}/{self.uid}/{self.model}/{self.region}/"
+
 
 @dataclass
 class HomeAssistantSettings:
@@ -98,6 +103,7 @@ class HomeAssistantBridge:
         self._threads: list[threading.Thread] = []
         self._running = False
         self._command_sequence = 0
+        self._message_sequence = 0
         self.state: dict[str, Any] = {}
 
     # ── topics ───────────────────────────────────────────────────────────────────────────
@@ -252,7 +258,12 @@ class HomeAssistantBridge:
             logger.warning("Home Assistant bridge: local broker refused the connection (%s)", rc)
             return
         client.subscribe(self.device.status_topic, qos=1)
-        logger.info("Home Assistant bridge: watching device state on %s", self.device.status_topic)
+        client.subscribe(self.device.reply_topic, qos=1)
+        logger.info(
+            "Home Assistant bridge: watching %s and %s",
+            self.device.status_topic,
+            self.device.reply_topic,
+        )
 
     def _on_local_message(self, _client: Any, _userdata: Any, msg: Any) -> None:
         try:
@@ -269,22 +280,34 @@ class HomeAssistantBridge:
     def absorb_device_payload(self, payload: dict[str, Any]) -> bool:
         """Fold a device message into the state we show. Returns True when something changed."""
         inner = payload.get("data") if isinstance(payload.get("data"), dict) else payload
-        changed = False
+
+        result = inner.get("result")
+        if isinstance(result, list):
+            # A reply to get_properties: [{siid, piid, value, code}, ...]
+            return self._absorb_items(result)
 
         method = inner.get("method")
         if method == "properties_changed":
-            for item in inner.get("params") or []:
-                if isinstance(item, dict):
-                    changed |= self._absorb_property(
-                        item.get("siid"), item.get("piid"), item.get("value")
-                    )
-        elif method == "props":
-            for key, value in (inner.get("params") or {}).items():
-                if isinstance(key, str) and "." in key:
-                    siid, _, piid = key.partition(".")
-                    changed |= self._absorb_property(_as_int(siid), _as_int(piid), value)
-        elif method == "local.time":
-            return False
+            return self._absorb_items(inner.get("params"))
+        if method == "props":
+            return self._absorb_props(inner.get("params"))
+        return False
+
+    def _absorb_items(self, items: Any) -> bool:
+        changed = False
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict):
+                changed |= self._absorb_property(
+                    item.get("siid"), item.get("piid"), item.get("value")
+                )
+        return changed
+
+    def _absorb_props(self, params: Any) -> bool:
+        changed = False
+        for key, value in params.items() if isinstance(params, dict) else []:
+            if isinstance(key, str) and "." in key:
+                siid, _, piid = key.partition(".")
+                changed |= self._absorb_property(_as_int(siid), _as_int(piid), value)
         return changed
 
     def _absorb_property(self, siid: Any, piid: Any, value: Any) -> bool:
@@ -331,6 +354,52 @@ class HomeAssistantBridge:
             write.get("siid"), write.get("aiid"), [{"piid": write.get("piid"), "value": speed}]
         )
 
+    def _envelope(self, method: str, params: Any, request_id: int) -> dict[str, Any]:
+        """The envelope a device expects for a server-to-device call.
+
+        Flat, *not* wrapped in ``data``: the ``data`` wrapper belongs to the device-to-cloud
+        direction. A call in the wrong shape is not rejected — the device simply does not see a
+        command at all, which is exactly what happened before this was found on the hardware.
+        ``mid`` is a message counter kept apart from the request id, and ``from`` names the
+        origin the firmware recognises.
+        """
+        self._message_sequence += 1
+        did = _as_int(self.device.device_id)
+        envelope: dict[str, Any] = {
+            "mid": self._message_sequence,
+            "did": did if did is not None else self.device.device_id,
+            "id": request_id,
+            "method": method,
+            "params": params,
+            "from": "userIot",
+        }
+        return envelope
+
+    def read_properties(self, pairs: list[tuple[Any, Any]] | None = None) -> bool:
+        """Ask the device for its current properties. A read: no actuator is touched."""
+        if self._local is None:
+            return False
+        wanted = pairs or [
+            (int(key.split(".")[0]), int(key.split(".")[1])) for key in self.device.state_properties
+        ]
+        if not wanted:
+            return False
+        self._command_sequence += 1
+        request_id = self._command_sequence
+        did = _as_int(self.device.device_id)
+        params = [
+            {"siid": siid, "piid": piid, "did": did if did is not None else self.device.device_id}
+            for siid, piid in wanted
+        ]
+        body = self._envelope("get_properties", params, request_id)
+        try:
+            self._local.publish(self.device.control_topic, json.dumps(body), qos=1)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Home Assistant bridge: reading properties failed: %s", exc)
+            return False
+        logger.debug("Home Assistant bridge: read %s requested (id=%d)", wanted, request_id)
+        return True
+
     def send_action(self, siid: Any, aiid: Any, params: list[dict[str, Any]] | None = None) -> bool:
         """Publish one `action` call on the device's control topic."""
         if self._local is None:
@@ -339,14 +408,9 @@ class HomeAssistantBridge:
             return False
         self._command_sequence += 1
         request_id = self._command_sequence
-        body = {
-            "id": request_id,
-            "data": {
-                "id": request_id,
-                "method": "action",
-                "params": {"siid": siid, "aiid": aiid, "in": params or []},
-            },
-        }
+        body = self._envelope(
+            "action", {"siid": siid, "aiid": aiid, "in": params or []}, request_id
+        )
         try:
             info = self._local.publish(self.device.control_topic, json.dumps(body), qos=1)
         except Exception as exc:  # noqa: BLE001

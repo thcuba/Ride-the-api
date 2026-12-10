@@ -183,13 +183,16 @@ class _FakeClient:
         return type("Info", (), {"rc": 0})()
 
 
-def test_local_connect_subscribes_to_the_device_status_topic() -> None:
+def test_local_connect_subscribes_to_state_and_replies() -> None:
     """Il percorso di connessione reale: era rotto (property chiamata come metodo) e i test
-    unitari non lo coprivano."""
+    unitari non lo coprivano. Le risposte ai comandi NON arrivano su /status/ ma su /recv/."""
     bridge = _bridge()
     client = _FakeClient()
     bridge._on_local_connect(client, None, None, 0)
-    assert client.subscribed == ["/status/852498922/RZ585968/dreame.vacuum.r2427a/eu/"]
+    assert client.subscribed == [
+        "/status/852498922/RZ585968/dreame.vacuum.r2427a/eu/",
+        "/recv/852498922/RZ585968/dreame.vacuum.r2427a/eu/",
+    ]
 
 
 def test_ha_connect_publishes_discovery_state_and_subscribes_to_commands() -> None:
@@ -216,5 +219,55 @@ def test_a_command_reaches_the_device_control_topic() -> None:
     assert topic == "/ctrl/852498922/"
     assert qos == 1
     body = json.loads(payload)
-    assert body["data"]["method"] == "action"
-    assert body["data"]["params"] == {"siid": 2, "aiid": 1, "in": []}
+    # flat: il wrapper "data" appartiene alla direzione opposta e il device non lo riconosce
+    assert "data" not in body
+    assert body["method"] == "action"
+    assert body["params"] == {"siid": 2, "aiid": 1, "in": []}
+    assert body["from"] == "userIot"
+    assert body["did"] == 852498922
+    assert body["mid"] == 1
+    assert body["id"] == 1
+
+
+def test_each_message_has_its_own_mid() -> None:
+    bridge = _bridge()
+    local = _FakeClient()
+    bridge._local = local
+    bridge.handle_command("start")
+    bridge.handle_command("pause")
+    mids = [json.loads(payload)["mid"] for _t, payload, _q, _r in local.published]
+    ids = [json.loads(payload)["id"] for _t, payload, _q, _r in local.published]
+    assert mids == [1, 2]
+    assert ids == [1, 2]
+
+
+def test_reading_properties_asks_only_for_mapped_state() -> None:
+    bridge = _bridge()
+    local = _FakeClient()
+    bridge._local = local
+    assert bridge.read_properties() is True
+    _topic, payload, _qos, _retain = local.published[0]
+    body = json.loads(payload)
+    assert body["method"] == "get_properties"
+    pairs = {(item["siid"], item["piid"]) for item in body["params"]}
+    # 3.1 batteria, 4.1 stato, 4.4 ventola: solo quelli mappati, niente letture a caso
+    assert pairs == {(3, 1), (4, 1), (4, 4)}
+
+
+def test_a_reply_from_the_device_updates_the_state() -> None:
+    """La forma osservata sul dispositivo: /recv/ con data.result."""
+    bridge = _bridge()
+    reply = {
+        "id": 9101,
+        "did": 852498922,
+        "data": {
+            "id": 9101,
+            "result": [
+                {"siid": 3, "did": "852498922", "piid": 1, "value": 100, "code": 0},
+                {"siid": 4, "did": "852498922", "piid": 1, "value": 14, "code": 0},
+            ],
+        },
+    }
+    assert bridge.absorb_device_payload(reply) is True
+    assert bridge.state["battery_level"] == 100
+    assert bridge.state["vacuum_state"] == 14
