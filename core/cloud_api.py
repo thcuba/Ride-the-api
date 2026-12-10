@@ -203,6 +203,13 @@ class DeviceRelay:
         inner = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         with self._lock:
             waiter = self._pending.get(request_id)
+            pending = list(self._pending)
+        logger.info(
+            "Vendor cloud API: reply id=%r matched=%s in-flight=%s",
+            request_id,
+            waiter is not None,
+            pending,
+        )
         if waiter is not None:
             waiter["result"] = inner.get("result", inner)
             waiter["event"].set()
