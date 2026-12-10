@@ -11,6 +11,9 @@ to their vendor-neutral part, and re-implemented against Ride-the-API's own voca
 
 <https://github.com/JustAnotherPU/mova-local-ha>
 
+Reviewed at commit `b7eebcffeb47e54c5a5d5e1a74151b6889e1aa4e` (2026-12-10). The claims below
+were checked against that tree, not against a README.
+
 ```
 MIT License
 
@@ -56,6 +59,8 @@ SOFTWARE.
 
 <https://github.com/Tasshack/dreame-vacuum>
 
+Reviewed at commit `fec086caf064f2681e8bcc7be20a0d0ef54f444d`.
+
 ```
 MIT License
 
@@ -99,3 +104,9 @@ These were read for how a Home Assistant custom component is structured, not cop
 If you adapt code from another project, add it here with its licence text and say which file
 it landed in. A credit that names the wrong file is worse than no credit, because it sends
 the next reader looking in the wrong place.
+
+Each entry above names the commit that was actually read. When you re-check a credit, update
+that commit rather than adding a second entry, so the file keeps describing the present
+instead of accumulating history.
+
+Last reviewed: 2026-12-10.

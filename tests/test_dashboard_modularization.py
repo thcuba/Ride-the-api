@@ -28,6 +28,7 @@ EXPECTED_MODULES = [
     "database.js",
     "llm_settings.js",
     "buffer.js",
+    "hub.js",
 ]
 
 MAX_ORCHESTRATOR_LINES = 350
@@ -87,6 +88,7 @@ def test_dashboard_html_includes_all_modules_in_correct_order():
         "/static/js/dashboard/database.js",
         "/static/js/dashboard/llm_settings.js",
         "/static/js/dashboard/buffer.js",
+        "/static/js/dashboard/hub.js",
         "/static/js/dashboard.js",
     ]
 

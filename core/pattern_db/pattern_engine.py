@@ -174,7 +174,7 @@ def _bounded_mod(a: Any, b: Any) -> Any:  # noqa: ANN401
     if isinstance(a, bytes):
         raise simpleeval.FeatureNotAvailable("bytes formatting is not permitted in formulas")
     if isinstance(a, str):
-        for spec in (s for field in _RE_FORMAT_FIELD.findall(a) for s in field if s):
+        for spec in (s for part in _RE_FORMAT_FIELD.findall(a) for s in part if s):
             if (
                 spec == "*"
                 or len(spec) > len(str(_MAX_FORMAT_WIDTH))

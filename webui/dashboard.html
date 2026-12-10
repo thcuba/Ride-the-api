@@ -1345,6 +1345,46 @@
 </details>
 </div>
 
+<!-- Device hub panel: the vendor-neutral catalog every consumer reads -->
+<details class="operations-panel" id="hubPanel" aria-label="Device hub catalog">
+  <summary><span aria-hidden="true">◈</span> Device hub <span id="hubCounts">catalog, connectors and events</span></summary>
+  <div class="operations-panel__content">
+    <div class="tls-bar" id="hubBar" role="region" aria-label="Device hub catalog" style="display:block;">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <span class="tb-label">
+          <svg class="icon-svg-sm" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="20" r="2"/><circle cx="4" cy="12" r="2"/><circle cx="20" cy="12" r="2"/><line x1="12" y1="6" x2="12" y2="9"/><line x1="12" y1="15" x2="12" y2="18"/><line x1="6" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="18" y2="12"/></svg>
+          Catalog
+        </span>
+        <span style="font-size:11px;color:var(--text2);">the same contract Home Assistant reads — one catalog, many consumers</span>
+        <button class="btn btn-ghost" onclick="refreshHub(this)" style="padding:4px 10px;font-size:12px;margin-left:auto;" aria-label="Refresh the device hub catalog">Refresh</button>
+      </div>
+      <div id="hubDevicesList" style="margin-top:8px;">loading…</div>
+    </div>
+
+    <div class="tls-bar" id="hubConnectorsBar" role="region" aria-label="Connectors talking to devices" style="display:block;margin-top:8px;">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <span class="tb-label">
+          <svg class="icon-svg-sm" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 2v6"/><path d="M15 2v6"/><path d="M6 8h12v4a6 6 0 0 1-12 0z"/><path d="M12 18v4"/></svg>
+          Connectors
+        </span>
+        <span style="font-size:11px;color:var(--text2);">who is talking to the hardware, and with what result</span>
+      </div>
+      <div id="hubConnectorsList" style="margin-top:8px;">loading…</div>
+    </div>
+
+    <div class="tls-bar" id="hubEventsBar" role="region" aria-label="Recent device hub events" style="display:block;margin-top:8px;">
+      <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <span class="tb-label">
+          <svg class="icon-svg-sm" aria-hidden="true" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          Recent events
+        </span>
+        <span style="font-size:11px;color:var(--text2);">point-in-time facts, not state</span>
+      </div>
+      <div id="hubEventsList" style="margin-top:8px;">loading…</div>
+    </div>
+  </div>
+</details>
+
 <!-- Global stats bar -->
 <div class="global-stats" id="globalStats" role="region" aria-label="Global device statistics">
   <button type="button" class="global-stat gs-blue" aria-pressed="false" aria-label="Filter by all devices" title="Show all devices" onclick="filterByMode(null)">
@@ -1507,6 +1547,7 @@
 <script src="/static/js/dashboard/database.js?v=20261114"></script>
 <script src="/static/js/dashboard/llm_settings.js?v=20261114"></script>
 <script src="/static/js/dashboard/buffer.js?v=20261114"></script>
+<script src="/static/js/dashboard/hub.js?v=20261114"></script>
 <script src="/static/js/dashboard.js?v=20261114"></script>
 </body>
 </html>
