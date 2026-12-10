@@ -22,6 +22,7 @@ Two details decide whether an integration stays alive against a local cloud:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import logging
@@ -444,7 +445,9 @@ class CloudApiRoutes:
         did = self.device.numeric_id if self.device else None
         params = [{**item, "did": did} for item in wanted]
         try:
-            result = self.relay.call("get_properties", params)
+            # to_thread: il relay aspetta con un Event, e aspettarlo nell'event loop
+            # fermerebbe tutto il resto — responder compreso.
+            result = await asyncio.to_thread(self.relay.call, "get_properties", params)
         except TimeoutError:
             result = []
         answered = (
@@ -486,7 +489,7 @@ class CloudApiRoutes:
         request_id = inner.get("id", body.get("id") if isinstance(body, dict) else None)
         params = inner.get("params") or {}
         try:
-            result = self.relay.call(method, params, request_id)
+            result = await asyncio.to_thread(self.relay.call, method, params, request_id)
         except TimeoutError as exc:
             logger.warning("Vendor cloud API: command %s failed: %s", method, exc)
             return JSONResponse(_fail(str(exc)))

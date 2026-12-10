@@ -14,11 +14,13 @@ there is no event store. A wrong blob once served as a map in the reference impl
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -319,3 +321,43 @@ def test_a_slow_reply_is_still_recorded_for_later_retries() -> None:
     relay._on_message(None, None, _message({"id": 88, "data": {"id": 88, "result": []}}))
     assert relay.call("get_properties", [], 88, timeout=1.0) == []
     assert len(relay._client.published) == 1
+
+
+class SlowRelay(FakeRelay):
+    """Un relay che aspetta davvero, come quello vero."""
+
+    def __init__(self, delay: float = 0.4) -> None:
+        super().__init__(result=[{"siid": 3, "piid": 1, "value": 100}])
+        self.delay = delay
+
+    def call(self, method: str, params: Any, request_id: Any = None, timeout: Any = None) -> Any:  # noqa: ARG002
+        time.sleep(self.delay)
+        return super().call(method, params, request_id)
+
+
+def test_a_slow_command_does_not_freeze_the_whole_api() -> None:
+    """Il caso che ha rotto tutto sul dispositivo reale.
+
+    Il relay aspettando l'Event dentro l'event loop fermava anche il responder: il robot non
+    riceveva piu' l'ora e si riconnetteva. Misurato qui: due comandi da 0.4 s devono costare
+    circa 0.4 s in totale, non 0.8.
+    """
+    relay = SlowRelay()
+    app = build_app(CloudApiSettings(broker_host="h", devices=[DEVICE]), relay)
+
+    def command(request_id: int) -> dict[str, Any]:
+        return {"id": request_id, "data": {"id": request_id, "method": "action", "params": {}}}
+
+    async def scenario() -> tuple[float, list[Any]]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            started = time.time()
+            responses = await asyncio.gather(
+                client.post("/dreame-iot-com-192/device/sendCommand", json=command(1)),
+                client.post("/dreame-iot-com-192/device/sendCommand", json=command(2)),
+            )
+            return time.time() - started, list(responses)
+
+    elapsed, responses = asyncio.run(scenario())
+    assert [response.json()["code"] for response in responses] == [0, 0]
+    assert elapsed < 0.75, f"i comandi sono andati in serie ({elapsed:.2f}s)"
