@@ -10,6 +10,7 @@ test that passes against a fake is not a device that works.
 from __future__ import annotations
 
 import sys
+import time as _time
 import types
 from typing import Any
 
@@ -31,7 +32,7 @@ from core.connectors import (
     register_connector,
     report_all,
 )
-from core.connectors.discovery import MAX_HOSTS, discover, discover_midea, hosts_in
+from core.connectors.discovery import MAX_HOSTS, discover, discover_midea, hosts_in, probe_ports
 from core.connectors.homeassistant import (
     HomeAssistantConnector,
     HomeAssistantImportSpec,
@@ -512,3 +513,19 @@ def test_discovery_handles_a_synchronous_discover_too(monkeypatch: Any) -> None:
     monkeypatch.setitem(sys.modules, "midealocal.discover", fake)
 
     assert [device.host for device in discover_midea()] == ["10.0.0.5"]
+
+
+def test_the_port_scan_is_parallel_not_sequential(monkeypatch: Any) -> None:
+    """In sequenza una /24 sono minuti: un endpoint che ci mette minuti non lo usa nessuno."""
+
+    def slow_probe(host: str, _port: int, _timeout: float) -> bool:
+        _time.sleep(0.05)
+        return host.endswith(".5")
+
+    monkeypatch.setattr("core.connectors.discovery._probe", slow_probe)
+    hosts = [f"10.0.0.{index}" for index in range(40)]
+    started = _time.time()
+    found = probe_ports(hosts, timeout=0.05)
+    elapsed = _time.time() - started
+    assert [device.host for device in found] == ["10.0.0.5", "10.0.0.5"]
+    assert elapsed < 1.0, f"lo scan e' andato in serie ({elapsed:.1f}s)"

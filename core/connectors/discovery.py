@@ -36,6 +36,7 @@ KNOWN_PORTS: dict[int, str] = {
 }
 
 MAX_HOSTS = 1024
+SCAN_WORKERS = 128
 DEFAULT_TIMEOUT = 0.4
 
 
@@ -128,13 +129,23 @@ def probe_ports(
     hosts: Iterable[str],
     ports: dict[int, str] | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    workers: int = SCAN_WORKERS,
 ) -> list[FoundDevice]:
-    """Which of these hosts answer on a port we understand."""
+    """Which of these hosts answer on a port we understand.
+
+    In parallelo: una /24 in sequenza sono oltre tre minuti, e un endpoint che ci mette tre minuti
+    non lo usa nessuno. Con 128 thread sono pochi secondi, e il carico su ogni host resta un singolo
+    tentativo di connessione.
+    """
     known = ports or KNOWN_PORTS
+    targets = [(host, port, protocol) for host in hosts for port, protocol in known.items()]
+    if not targets:
+        return []
     found: list[FoundDevice] = []
-    for host in hosts:
-        for port, protocol in known.items():
-            if _probe(host, port, timeout):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        results = pool.map(lambda item: (item, _probe(item[0], item[1], timeout)), targets)
+        for (host, port, protocol), answered in results:
+            if answered:
                 found.append(FoundDevice(protocol=protocol, host=host, port=port))
     return found
 
