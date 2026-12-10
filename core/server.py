@@ -35,6 +35,7 @@ from core.buffer import (
     initialize_buffer_backend,
 )
 from core.cert_manager import CertManager, get_cert_manager
+from core.cloud_api import CloudApiDevice, CloudApiSettings, start_cloud_api
 from core.config import (
     get_config_manager,
 )
@@ -277,6 +278,7 @@ auto_switch_scheduler: AutoSwitchScheduler | None = None
 
 tls_frontend: TLSFrontend | None = None
 homeassistant_bridges: list[HomeAssistantBridge] = []
+cloud_api_server: Any = None
 
 metrics_server: MetricsServer | None = None
 
@@ -510,6 +512,51 @@ async def _start_homeassistant_bridges(config: Config) -> None:
             )
 
 
+async def _start_cloud_api_service(config: Config) -> None:
+    """Serve the vendor HTTP API that integrations expect from a cloud.
+
+    Runs after the protocol servers: the relay inside it sends commands on the local broker.
+    """
+    global cloud_api_server  # noqa: PLW0603
+
+    section = getattr(config, "cloud_api", None)
+    if section is None or not getattr(section, "enabled", False):
+        return
+    if not section.devices:
+        logger.warning("cloud_api.enabled is set but no device is listed: nothing to serve")
+        return
+    settings = CloudApiSettings(
+        host=section.host,
+        port=int(section.port),
+        cert_file=section.cert_file,
+        key_file=section.key_file,
+        api_host=section.api_host,
+        broker_host=section.broker_host,
+        broker_port=int(section.broker_port),
+        relay_host=section.relay_host,
+        relay_port=int(section.relay_port),
+        command_timeout=float(section.command_timeout),
+        devices=[
+            CloudApiDevice(
+                device_id=device_config.device_id,
+                uid=device_config.uid,
+                model=device_config.model,
+                region=device_config.region,
+                name=device_config.name,
+                ver=device_config.ver,
+                mac=device_config.mac,
+            )
+            for device_config in section.devices
+        ],
+    )
+    try:
+        server = await start_cloud_api(settings)
+        cloud_api_server = server
+        asyncio.create_task(server.serve())
+    except Exception:
+        logger.exception("Failed to start the vendor cloud API; integrations will stay offline")
+
+
 async def _start_protocol_servers(config: Config) -> None:
     """Start background protocol servers (MQTT, CoAP, etc.) if configured."""
     global _protocol_event_loop  # noqa: PLW0603
@@ -740,6 +787,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     await _start_protocol_servers(config)
     await _start_tls_frontend_service(config)
     await _start_homeassistant_bridges(config)
+    await _start_cloud_api_service(config)
     await _start_watchdog_and_scheduler(config)
     await _start_metrics_and_tracing(config)
 
