@@ -154,7 +154,15 @@ def test_device_config_carries_the_model_facts() -> None:
 def test_discovery_document_is_json_serialisable() -> None:
     """HA receives a JSON document, not a Python repr."""
     document = _bridge().discovery_document()
-    assert json.loads(json.dumps(document))["name"] == "MOVA E30 Ultra"
+    assert json.loads(json.dumps(document))["device"]["name"] == "MOVA E30 Ultra"
+
+
+def test_the_entity_has_no_name_of_its_own() -> None:
+    """Con un nome sia sull'entita' sia sul device, HA li concatena e l'entita' finisce
+    chiamata "MOVA E30 Ultra MOVA E30 Ultra". Senza, prende il nome del device."""
+    document = _bridge().discovery_document()
+    assert "name" not in document
+    assert document["device"]["name"] == "MOVA E30 Ultra"
 
 
 class _FakeClient:
