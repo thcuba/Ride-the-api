@@ -48,12 +48,21 @@ class TopicSchema:
         return values
 
     def format(self, **values: Any) -> str:
-        """Render the pattern, leaving unknown placeholders untouched."""
+        """Render the pattern, leaving unknown placeholders untouched.
+
+        Leading and trailing slashes are preserved: in MQTT they are part of the topic, and
+        ``/result/<did>/`` is not the same topic as ``result/<did>``.
+        """
         segments: list[str] = []
         for part in self._parts(self.pattern):
             match = PLACEHOLDER.fullmatch(part)
             segments.append(str(values.get(match.group(1), part)) if match else part)
-        return "/".join(segments)
+        rendered = "/".join(segments)
+        if self.pattern.startswith("/"):
+            rendered = "/" + rendered
+        if self.pattern.endswith("/") and not rendered.endswith("/"):
+            rendered += "/"
+        return rendered
 
     @staticmethod
     def _parts(topic: str) -> list[str]:
@@ -77,7 +86,12 @@ class Envelope:
     id_key: str = "id"
 
     def unwrap(self, payload: Any) -> tuple[dict[str, Any], Any]:
-        """Return the inner call object and its request id (``None`` when absent)."""
+        """Return the inner call object and its request id (``None`` when absent).
+
+        The id may sit inside the wrapper or on the outer envelope — devices are not
+        consistent about it (``{"id": 7, "data": {"method": ...}}`` is as real as
+        ``{"id": 7, "data": {"id": 7, "method": ...}}``), so both are checked before giving up.
+        """
         if not isinstance(payload, dict):
             return {}, None
         inner = payload
@@ -85,7 +99,10 @@ class Envelope:
             nested = payload.get(self.data_key)
             if isinstance(nested, dict):
                 inner = nested
-        return inner, inner.get(self.id_key)
+        request_id = inner.get(self.id_key)
+        if request_id is None:
+            request_id = payload.get(self.id_key)
+        return inner, request_id
 
     def wrap(self, inner: dict[str, Any]) -> dict[str, Any]:
         """Wrap a reply body back into the payload shape the device expects."""

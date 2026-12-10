@@ -23,6 +23,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Any, cast
 
 from adapters.base import InterceptedRequest, ProtocolType
+from core.device_responder import DeviceResponder, ResponderSettings
 from core.pattern_db.schemas import ObservationKind, TransportMeta
 from core.protocol_servers import ProtocolServerPlugin
 from core.upstream_resolver import is_loopback_ip, is_self_address
@@ -161,6 +162,7 @@ class MQTTServerPlugin(ProtocolServerPlugin):
         self.handler = handler
         self.response_handler = response_handler
         self._broker: AMQTTBroker | None = None
+        self._responder: DeviceResponder | None = None
         self._forward_thread: threading.Thread | None = None
         self._forward_client: Any = None
         self._upstream_thread: threading.Thread | None = None
@@ -182,6 +184,7 @@ class MQTTServerPlugin(ProtocolServerPlugin):
         for warning in exposure_warnings(cfg):
             logger.warning(warning)
         self._loop = asyncio.get_running_loop()
+        self._responder = self._build_responder(cfg)
         broker_config = build_broker_config(cfg)
         broker = AMQTTBroker(broker_config)
         try:
@@ -199,10 +202,58 @@ class MQTTServerPlugin(ProtocolServerPlugin):
         # Forward captured messages to the pipeline (best-effort; devices work
         # even if no handler is wired).
         if HAS_PAHO:
-            if self.handler or getattr(cfg, "upstream_host", None):
+            # The forwarder is also what carries device replies: a deployment that only wants
+            # to answer the device (no pipeline, no upstream) still needs this client.
+            if self.handler or getattr(cfg, "upstream_host", None) or self._responder is not None:
                 self._start_forwarder(cfg)
             if getattr(cfg, "upstream_host", None):
                 self._start_upstream_bridge(cfg)
+
+    def _build_responder(self, cfg: Any) -> DeviceResponder | None:
+        """Create the responder when the deployment asked for one."""
+        respond = getattr(cfg, "respond", None)
+        if respond is None or not getattr(respond, "enabled", False):
+            return None
+        settings = ResponderSettings(
+            advertise_host=getattr(respond, "advertise_host", "") or "",
+            upload_http_port=int(getattr(respond, "upload_http_port", 0) or 0),
+            result_topic_pattern=getattr(respond, "result_topic", "/result/{device_id}/"),
+        )
+        responder = DeviceResponder(settings, dict(getattr(respond, "methods", None) or {}))
+        if not responder.methods:
+            logger.warning(
+                "Device responder is enabled but no method is mapped: nothing will be answered"
+            )
+        logger.info(
+            "Device responder enabled: %d method(s), replies on %s",
+            len(responder.methods),
+            settings.result_topic_pattern,
+        )
+        return responder
+
+    async def _respond_if_configured(self, *, topic: str, body: Any, client_id: str) -> None:
+        """Answer a device call on the broker the device is actually connected to.
+
+        ``publish()`` is the *upstream* bridge client: a reply sent through it would leave for
+        the cloud and never reach the device. The local forwarder client is the one attached to
+        our own broker, which is where the device subscribed for its result topic.
+        """
+        if self._responder is None:
+            return
+        reply = self._responder.reply_for(topic=topic, payload=body, device_id=client_id)
+        if reply is None:
+            return
+        result_topic, payload = reply
+        client = self._forward_client
+        if client is None:
+            logger.warning("Device responder: no local client to reply on %s", result_topic)
+            return
+        try:
+            client.publish(result_topic, json.dumps(payload), qos=1)
+        except Exception:
+            logger.exception("Device responder: reply to %s failed", result_topic)
+        else:
+            logger.info("Device responder: replied on %s (id=%r)", result_topic, payload.get("id"))
 
     def _start_upstream_bridge(self, cfg: Any) -> None:
         """Start upstream MQTT client connected to the vendor cloud broker."""
@@ -495,6 +546,16 @@ class MQTTServerPlugin(ProtocolServerPlugin):
             self._downlink_echo_guard.discard(guard_key)
             return None
 
+        # Performance optimization: zero-allocation byte indexing check for leading
+        # JSON structural tokens '{' (123) or '[' (91) before invoking json.loads().
+        # Bypasses utf-8 decoding, json.loads, and exception creation/unwinding for
+        # non-JSON or binary MQTT payloads (~8.2x speedup).
+        body = _parse_mqtt_payload(payload)
+
+        # A device that asks a question gets answered here, before the pipeline is consulted:
+        # the reply is a property of the broker conversation, not of pattern learning.
+        await self._respond_if_configured(topic=topic, body=body, client_id=client_id)
+
         if not self.handler:
             if self._upstream_client is not None:
                 try:
@@ -502,12 +563,6 @@ class MQTTServerPlugin(ProtocolServerPlugin):
                 except Exception as exc:
                     logger.warning("Failed to publish MQTT message upstream: %s", exc)
             return None
-
-        # Performance optimization: zero-allocation byte indexing check for leading
-        # JSON structural tokens '{' (123) or '[' (91) before invoking json.loads().
-        # Bypasses utf-8 decoding, json.loads, and exception creation/unwinding for
-        # non-JSON or binary MQTT payloads (~8.2x speedup).
-        body = _parse_mqtt_payload(payload)
 
         # Fast timestamp generation using time.time() instead of
         # datetime.now(UTC).timestamp() (~4.8x speedup)
