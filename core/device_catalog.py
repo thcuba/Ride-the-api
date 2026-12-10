@@ -22,6 +22,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from adapters.base.models import DeviceCapability
+from core.safety import CommandDenied, get_safety_gate
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -193,12 +194,21 @@ class DeviceCatalog:
 
         Il handler puo' rispondere ``True``/``False`` o direttamente un ``CommandOutcome``: chi sa
         dire *perche'* ha fallito lo dice, gli altri ottengono un esito generico.
+
+        Prima di arrivare al handler il comando passa dal gate dichiarativo
+        (``core/safety.py``): un dispositivo senza regola passa invariato, uno con una
+        regola vede solo i valori che qualcuno ha dichiarato validi per quel modello.
         """
         device = self.get(device_id)
         if device is None:
             return CommandOutcome.UNKNOWN_DEVICE, "unknown device"
         if device.command_handler is None:
             return CommandOutcome.NO_HANDLER, "device has no command handler"
+        try:
+            value = _gate_value(device_id, command, value)
+        except CommandDenied as exc:
+            logger.warning("Device catalog: command %r on %s denied: %s", command, device_id, exc)
+            return CommandOutcome.REFUSED, str(exc)
         try:
             raw = device.command_handler(command, value)
         except TimeoutError as exc:
@@ -280,6 +290,23 @@ class DeviceCatalog:
                 self.upsert(
                     str(entry["device_id"]), **{k: v for k, v in entry.items() if k != "device_id"}
                 )
+
+
+def _gate_value(device_id: str, command: str, value: Any) -> Any:  # noqa: ANN401
+    """Pass a command's value through the device's declared rule, if it has one.
+
+    A scalar value is wrapped so the gate sees the same shape whether the command
+    carries ``{"siid": 2}`` or a bare ``40``; what comes back is the canonical copy,
+    so a handler receives only keys a rule has read.
+    """
+    rule = get_safety_gate().get_rule(device_id)
+    if rule is None:
+        return value
+    params = value if isinstance(value, dict) else {"value": value}
+    canonical = get_safety_gate().check(device_id, params, command=command)
+    if isinstance(value, dict):
+        return canonical
+    return canonical.get("value")
 
 
 def _normalise_outcome(raw: Any) -> tuple[CommandOutcome, str]:

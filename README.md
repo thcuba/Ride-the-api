@@ -139,6 +139,8 @@ nginx on port 443 → loop-free cloud forwarding via dedicated DNS (8.8.8.8/1.1.
   (`POST /api/devices/{id}/sniffer/import`), no live device traffic required
 - **Virtual Sensors** — simulated sensors with drift, periodic, and random behaviors
 - **Persistent State** — device state variables (power, mode, temperature) persist across requests
+- **Declarative Command Safety** — a per-device rule (`core/safety.py`) decides which keys may reach a device, which are required, what range a number may fall in, and which keys must never be sent. The catalog applies it before any handler runs, so a refused command is reported as `refused` instead of being sent. A device with no declared rule passes through unchanged
+- **Duplicate-Request Suppression** — `core/dedup.py` remembers recently seen request ids for a short window, so a sender's retry gets the answer it already got instead of applying the change twice
 - Web dashboard + built-in pattern editor
 - Automatic resilience and retry
 
@@ -204,6 +206,15 @@ Dependency versions are pinned in [`pyproject.toml`](pyproject.toml) and
 bundled into renewal groups in [`.github/dependabot.yml`](.github/dependabot.yml)
 so interlinked libraries stay version-compatible. All libraries are
 distributed under permissive (MIT/BSD/Apache) licenses.
+
+Beyond libraries, two modules adapt ideas and code from sibling projects in the
+same space. [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) records exactly
+what came from where, with the full license texts: `core/safety.py` and
+`core/dedup.py` are adapted from the guard in
+[`JustAnotherPU/mova-local-ha`](https://github.com/JustAnotherPU/mova-local-ha)
+(MIT), reduced to the vendor-neutral mechanism. Nothing vendor-specific was
+carried over — the rules themselves are declared per device, where the hardware
+facts are known.
 
 ## Contributing
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path  # noqa: TC003 — usato a runtime come type di fixture
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi import FastAPI
@@ -22,6 +22,10 @@ import core.server  # noqa: F401, E402
 from adapters.base.models import DeviceCapability
 from core.device_catalog import CommandOutcome, DeviceCatalog, configure_catalog, get_catalog
 from core.routes.homeassistant import router  # noqa: E402
+from core.safety import SafetyGate, SafetyRule, get_safety_gate
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def _client() -> TestClient:
@@ -165,3 +169,73 @@ def test_the_process_catalog_is_the_one_the_api_reads(tmp_path: Path) -> None:
     configure_catalog(tmp_path / "c.json")
     get_catalog().upsert("abc", name="Dispositivo")
     assert _client().get("/api/ha/devices/abc").json()["name"] == "Dispositivo"
+
+
+# ── the gate the catalog applies before a handler sees anything ─────────────────────────
+
+
+@pytest.fixture
+def gate() -> Iterator[SafetyGate]:
+    """Il gate e' di processo: ogni test lo lascia vuoto com'era."""
+    safety = get_safety_gate()
+    yield safety
+    for device_id in safety.list_devices():
+        safety.unregister(device_id)
+
+
+def test_a_device_without_a_rule_reaches_its_handler_unchanged(gate: SafetyGate) -> None:  # noqa: ARG001
+    """Il gate aggiunge vincoli, non li inventa: chi non ha regola continua a funzionare."""
+    received: list[Any] = []
+    get_catalog().upsert("d1", command_handler=lambda _c, value: received.append(value) or True)
+
+    assert get_catalog().command("d1", "set_temperature", 40) == (CommandOutcome.OK, "sent")
+    assert received == [40]
+
+
+def test_a_value_outside_the_rule_never_reaches_the_handler(gate: SafetyGate) -> None:
+    received: list[Any] = []
+    get_catalog().upsert("d1", command_handler=lambda _c, value: received.append(value) or True)
+    gate.register("d1", SafetyRule(name="target", ranges={"value": (16, 40)}))
+
+    outcome, message = get_catalog().command("d1", "set_temperature", 99)
+
+    assert outcome is CommandOutcome.REFUSED
+    assert "outside" in message
+    assert received == [], "un handler che non e' stato chiamato non ha inviato niente"
+
+
+def test_a_value_inside_the_rule_reaches_the_handler(gate: SafetyGate) -> None:
+    received: list[Any] = []
+    get_catalog().upsert("d1", command_handler=lambda _c, value: received.append(value) or True)
+    gate.register("d1", SafetyRule(name="target", ranges={"value": (16, 40)}))
+
+    assert get_catalog().command("d1", "set_temperature", 30) == (CommandOutcome.OK, "sent")
+    assert received == [30]
+
+
+def test_a_dict_payload_is_validated_key_by_key(gate: SafetyGate) -> None:
+    received: list[Any] = []
+    get_catalog().upsert("d1", command_handler=lambda _c, value: received.append(value) or True)
+    gate.register(
+        "d1",
+        SafetyRule(name="miot", allowed_keys={"siid", "aiid"}, required_keys={"siid"}),
+    )
+
+    assert get_catalog().command("d1", "call", {"siid": 2, "aiid": 1})[0] is CommandOutcome.OK
+    assert received == [{"aiid": 1, "siid": 2}], "l'handler riceve la copia canonica"
+
+    outcome, message = get_catalog().command("d1", "call", {"aiid": 1})
+    assert outcome is CommandOutcome.REFUSED
+    assert "siid" in message
+
+
+def test_a_denied_command_is_a_conflict_on_the_api(gate: SafetyGate) -> None:
+    get_catalog().upsert("d1", command_handler=lambda _c, _v: True)
+    gate.register("d1", SafetyRule(name="target", ranges={"value": (16, 40)}))
+
+    response = _client().post(
+        "/api/ha/devices/d1/command", json={"command": "set_temperature", "value": 99}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["outcome"] == "refused"
