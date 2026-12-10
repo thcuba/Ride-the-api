@@ -153,6 +153,7 @@ loadTlsBar();
 loadTlsCerts();
 loadProtoServers();
 loadDnsDiscovery();
+loadHub();
 loadVendors();
 // Deep link used by the Configuration page: /#llm-settings opens the LLM page,
 // which owns the profiles (the config page only mirrors them, read-only).
@@ -163,6 +164,7 @@ window.addEventListener('hashchange', function() {
 setInterval(loadDevices, 8000);
 setInterval(loadTlsBar, 15000);
 setInterval(loadDnsDiscovery, 20000);
+setInterval(loadHub, 30000);
 
 document.addEventListener('keydown', function(event) {
   if (event.key === 'Escape') {

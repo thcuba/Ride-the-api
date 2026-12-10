@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 # core.server mette il package nell'ordine giusto, come in produzione.
 import core.server  # noqa: F401, E402
 from adapters.base.models import DeviceCapability
+from core.dedup import get_dedup_cache
 from core.device_catalog import CommandOutcome, DeviceCatalog, configure_catalog, get_catalog
 from core.routes.homeassistant import router  # noqa: E402
 from core.safety import SafetyGate, SafetyRule, get_safety_gate
@@ -239,3 +240,105 @@ def test_a_denied_command_is_a_conflict_on_the_api(gate: SafetyGate) -> None:
 
     assert response.status_code == 409
     assert response.json()["outcome"] == "refused"
+
+
+# ── a retry is not a second command ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def dedup() -> Iterator[None]:
+    """La cache e' di processo: ogni test la lascia vuota com'era."""
+    get_dedup_cache().clear()
+    yield
+    get_dedup_cache().clear()
+
+
+def test_a_retried_request_id_does_not_reach_the_handler_twice(dedup: None) -> None:  # noqa: ARG001
+    """Un retry che arriva due volte non "riprova": applica la stessa modifica due volte."""
+    seen: list[str] = []
+
+    def handler(command: str, _value: Any) -> bool:
+        seen.append(command)
+        return True
+
+    get_catalog().upsert("d1", command_handler=handler)
+    client = _client()
+
+    first = client.post("/api/ha/devices/d1/command", json={"command": "start", "request_id": "r1"})
+    second = client.post(
+        "/api/ha/devices/d1/command", json={"command": "start", "request_id": "r1"}
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert seen == ["start"], "l'handler ha visto il comando una volta sola"
+    assert second.json()["duplicate"] is True
+    assert second.json()["outcome"] == first.json()["outcome"]
+
+
+def test_a_different_request_id_is_a_second_command(dedup: None) -> None:  # noqa: ARG001
+    seen: list[str] = []
+
+    def handler(command: str, _value: Any) -> bool:
+        seen.append(command)
+        return True
+
+    get_catalog().upsert("d1", command_handler=handler)
+    client = _client()
+
+    client.post("/api/ha/devices/d1/command", json={"command": "start", "request_id": "r1"})
+    client.post("/api/ha/devices/d1/command", json={"command": "start", "request_id": "r2"})
+
+    assert seen == ["start", "start"]
+
+
+def test_a_command_without_a_request_id_is_never_deduplicated(dedup: None) -> None:  # noqa: ARG001
+    """Senza id non c'e' niente con cui riconoscere un retry, e inventarlo sarebbe peggio."""
+    seen: list[str] = []
+
+    def handler(command: str, _value: Any) -> bool:
+        seen.append(command)
+        return True
+
+    get_catalog().upsert("d1", command_handler=handler)
+    client = _client()
+
+    client.post("/api/ha/devices/d1/command", json={"command": "start"})
+    client.post("/api/ha/devices/d1/command", json={"command": "start"})
+
+    assert seen == ["start", "start"]
+    assert len(get_dedup_cache()) == 0
+
+
+def test_a_refusal_is_remembered_too(dedup: None) -> None:  # noqa: ARG001
+    """Un rifiuto ripetuto resta un rifiuto, con lo stesso stato, senza rifare il gate."""
+    get_catalog().upsert("d1")
+    client = _client()
+
+    first = client.post("/api/ha/devices/d1/command", json={"command": "start", "request_id": "r1"})
+    second = client.post(
+        "/api/ha/devices/d1/command", json={"command": "start", "request_id": "r1"}
+    )
+
+    assert first.status_code == 409
+    assert second.status_code == 409
+    assert second.json()["outcome"] == "no_handler"
+    assert second.json()["duplicate"] is True
+
+
+def test_the_same_request_id_on_another_device_is_another_command(dedup: None) -> None:  # noqa: ARG001
+    """Due dispositivi che usano lo stesso contatore non devono collidere."""
+    seen: list[str] = []
+
+    def handler(command: str, _value: Any) -> bool:
+        seen.append(command)
+        return True
+
+    get_catalog().upsert("d1", command_handler=handler)
+    get_catalog().upsert("d2", command_handler=handler)
+    client = _client()
+
+    client.post("/api/ha/devices/d1/command", json={"command": "start", "request_id": "1"})
+    client.post("/api/ha/devices/d2/command", json={"command": "start", "request_id": "1"})
+
+    assert seen == ["start", "start"]

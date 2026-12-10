@@ -90,6 +90,10 @@ async def send_command(device_id: str, request: Request) -> JSONResponse:
     """Send one command to a device through its adapter's handler.
 
     ``{"command": "start"}`` or ``{"command": "set_target_temperature", "value": 40}``.
+
+    An optional ``request_id`` makes the call idempotent for a short window: a sender that
+    retries the same id gets the answer it already got instead of applying the change twice.
+    Without an id nothing is remembered, because there is nothing to recognise a retry by.
     """
     try:
         body = await request.json()
@@ -100,18 +104,30 @@ async def send_command(device_id: str, request: Request) -> JSONResponse:
     command = body.get("command")
     if not command:
         return JSONResponse({"success": False, "error": "no command"}, status_code=400)
+    from core.dedup import get_dedup_cache  # noqa: PLC0415
     from core.device_catalog import CommandOutcome  # noqa: PLC0415
+
+    request_id = body.get("request_id")
+    if request_id is None or str(request_id) == "":
+        request_id = None
+    cache = get_dedup_cache()
+    if request_id is not None:
+        cached = cache.get(device_id, request_id)
+        if cached is not None:
+            payload, cached_status = cached
+            logger.info("API: request %r su %s era un duplicato", request_id, device_id)
+            return JSONResponse({**payload, "duplicate": True}, status_code=cached_status)
 
     outcome, message = _catalog().command(device_id, str(command), body.get("value"))
     ok = outcome is CommandOutcome.OK
     logger.info("API: comando %r su %s -> %s", command, device_id, outcome)
     status = 200 if ok else (404 if outcome is CommandOutcome.UNKNOWN_DEVICE else 409)
-    return JSONResponse(
-        {
-            "success": ok,
-            "outcome": str(outcome),
-            "message": message,
-            "device_id": device_id,
-        },
-        status_code=status,
-    )
+    payload = {
+        "success": ok,
+        "outcome": str(outcome),
+        "message": message,
+        "device_id": device_id,
+    }
+    if request_id is not None:
+        cache.put(device_id, request_id, (payload, status))
+    return JSONResponse(payload, status_code=status)

@@ -140,7 +140,8 @@ nginx on port 443 → loop-free cloud forwarding via dedicated DNS (8.8.8.8/1.1.
 - **Virtual Sensors** — simulated sensors with drift, periodic, and random behaviors
 - **Persistent State** — device state variables (power, mode, temperature) persist across requests
 - **Declarative Command Safety** — a per-device rule (`core/safety.py`) decides which keys may reach a device, which are required, what range a number may fall in, and which keys must never be sent. The catalog applies it before any handler runs, so a refused command is reported as `refused` instead of being sent. A device with no declared rule passes through unchanged
-- **Duplicate-Request Suppression** — `core/dedup.py` remembers recently seen request ids for a short window, so a sender's retry gets the answer it already got instead of applying the change twice
+- **Duplicate-Request Suppression** — `core/dedup.py` remembers recently seen request ids for a short window, so a sender's retry gets the answer it already got instead of applying the change twice. `POST /api/ha/devices/{id}/command` accepts an optional `request_id` and answers a repeat with `"duplicate": true` without reaching the handler again
+- **Device Hub Panel** — the dashboard shows the vendor-neutral catalog the same way Home Assistant reads it: every registered device with its capabilities and last-seen state, which connectors are running, and the most recent events. One catalog, many consumers
 - Web dashboard + built-in pattern editor
 - Automatic resilience and retry
 
