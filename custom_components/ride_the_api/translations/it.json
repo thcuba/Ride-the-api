@@ -23,5 +23,25 @@
         "name": "Batteria"
       }
     }
+  },
+  "services": {
+    "send_command": {
+      "name": "Invia comando",
+      "description": "Invia un comando grezzo a un dispositivo attraverso il hub Ride-the-API.",
+      "fields": {
+        "device_id": {
+          "name": "ID del dispositivo",
+          "description": "L'id del dispositivo nel catalogo."
+        },
+        "command": {
+          "name": "Comando",
+          "description": "Un verbo che il hub capisce (turn_on, set_temperature, start, dock, ...) oppure \"custom\" per passare i parametri senza tradurli."
+        },
+        "params": {
+          "name": "Parametri",
+          "description": "Parametri del comando, inoltrati all'adapter."
+        }
+      }
+    }
   }
 }

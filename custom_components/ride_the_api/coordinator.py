@@ -1,4 +1,9 @@
-"""Polling of the catalog, in one place."""
+"""Polling of the catalog, in one place.
+
+The hub already decides *what* a device is: ``/api/ha/devices`` returns, for every device, the
+entity descriptors its capabilities imply. This coordinator only carries that answer around, so
+the platforms below never have to know a brand, a protocol or a device class.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
-class RideDevice:
+class RideTheApiDevice:
     """One device, as the catalog describes it. Nothing brand-specific."""
 
     device_id: str
@@ -26,12 +31,14 @@ class RideDevice:
     protocol: str
     capabilities: list[str] = field(default_factory=list)
     state: dict[str, Any] = field(default_factory=dict)
+    entities: list[dict[str, Any]] = field(default_factory=list)
     available: bool = True
 
     @classmethod
-    def from_api(cls, payload: dict[str, Any]) -> RideDevice:
+    def from_api(cls, payload: dict[str, Any]) -> RideTheApiDevice:
         capabilities = payload.get("capabilities")
         state = payload.get("state")
+        entities = payload.get("entities")
         return cls(
             device_id=str(payload.get("device_id", "")),
             name=str(payload.get("name") or payload.get("device_id") or "Device"),
@@ -40,11 +47,24 @@ class RideDevice:
                 [str(item) for item in capabilities] if isinstance(capabilities, list) else []
             ),
             state=state if isinstance(state, dict) else {},
+            entities=(
+                [item for item in entities if isinstance(item, dict)]
+                if isinstance(entities, list)
+                else []
+            ),
             available=bool(payload.get("available", True)),
         )
 
+    def entities_for(self, platform: str) -> list[dict[str, Any]]:
+        """The descriptors the hub says belong to one Home Assistant platform."""
+        return [entity for entity in self.entities if entity.get("platform") == platform]
 
-class RideApiCoordinator(DataUpdateCoordinator[dict[str, RideDevice]]):
+    def state_value(self, key: str) -> Any:
+        """One reported value, or None when the device does not report it."""
+        return self.state.get(key)
+
+
+class RideTheApiCoordinator(DataUpdateCoordinator[dict[str, RideTheApiDevice]]):
     def __init__(self, hass: HomeAssistant, client: RideApiClient) -> None:
         super().__init__(
             hass,
@@ -54,7 +74,7 @@ class RideApiCoordinator(DataUpdateCoordinator[dict[str, RideDevice]]):
         )
         self.client = client
 
-    async def _async_update_data(self) -> dict[str, RideDevice]:
+    async def _async_update_data(self) -> dict[str, RideTheApiDevice]:
         try:
             payload = await self.client.async_get_devices()
         except RideApiConnectionError as exc:
@@ -73,8 +93,19 @@ class RideApiCoordinator(DataUpdateCoordinator[dict[str, RideDevice]]):
 
         parsed = {
             device.device_id: device
-            for device in (RideDevice.from_api(item) for item in devices if isinstance(item, dict))
+            for device in (
+                RideTheApiDevice.from_api(item) for item in devices if isinstance(item, dict)
+            )
             if device.device_id
         }
         _LOGGER.debug("Catalogo: %d dispositivi", len(parsed))
         return parsed
+
+    async def async_send_command(
+        self, device_id: str, command: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Send one command, flattening a single-argument payload to the hub's ``value``."""
+        value: Any = None
+        if params:
+            value = next(iter(params.values())) if len(params) == 1 else dict(params)
+        return await self.client.async_send_command(device_id, command, value)

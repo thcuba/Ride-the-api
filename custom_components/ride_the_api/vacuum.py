@@ -1,4 +1,8 @@
-"""Vacuum entities, driven by the catalog's capabilities."""
+"""Vacuum entities, driven by the catalog's capabilities.
+
+Il hub dice gia' che questo dispositivo sa pulire; qui resta la traduzione dello stato
+(``mapping.py``) e dei comandi, che sono le parole che gli handler del catalogo gia' usano.
+"""
 
 from __future__ import annotations
 
@@ -8,12 +12,11 @@ from typing import Any
 from homeassistant.components.vacuum import StateVacuumEntity, VacuumEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CAP_CLEANING, CAP_FAN_SPEED, DOMAIN
-from .coordinator import RideApiCoordinator, RideDevice
-from .entity import RideEntity
+from .const import DOMAIN
+from .coordinator import RideTheApiCoordinator
+from .entity import RideTheApiEntity
 from .mapping import activity_for, battery_level
 
 _LOGGER = logging.getLogger(__name__)
@@ -29,40 +32,31 @@ FEATURES = (
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    coordinator: RideApiCoordinator = hass.data[DOMAIN][entry.entry_id]
-    known: set[str] = set()
-
-    def _add_new() -> None:
-        new = [
-            RideVacuum(coordinator, device)
-            for device_id, device in coordinator.data.items()
-            if CAP_CLEANING in device.capabilities and device_id not in known
-        ]
-        if new:
-            known.update(entity._device_id for entity in new)  # noqa: SLF001
-            async_add_entities(new)
-
-    _add_new()
-    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    coordinator: RideTheApiCoordinator = hass.data[DOMAIN][entry.entry_id]
+    entities = [
+        RideTheApiVacuum(coordinator, device, descriptor)
+        for device in coordinator.data.values()
+        for descriptor in device.entities_for("vacuum")
+    ]
+    async_add_entities(entities)
 
 
-class RideVacuum(RideEntity, StateVacuumEntity):
+class RideTheApiVacuum(RideTheApiEntity, StateVacuumEntity):
     """Un dispositivo che il catalogo dichiara capace di pulire."""
 
-    def __init__(self, coordinator: RideApiCoordinator, device: RideDevice) -> None:
-        super().__init__(coordinator, device)
+    def __init__(self, coordinator, device, descriptor) -> None:
+        super().__init__(coordinator, device, descriptor)
         features = FEATURES
-        if CAP_FAN_SPEED in device.capabilities:
+        if "set_fan_speed" in self.command_map:
             features |= VacuumEntityFeature.FAN_SPEED
         self._attr_supported_features = features
-        self._attr_name = None  # il nome del device basta
 
     @property
     def activity(self) -> Any:
         device = self._device
         if device is None:
             return None
-        name = activity_for(device.state.get("state"))
+        name = activity_for(device.state_value("state"))
         if name is None:
             return None
         return getattr(_VacuumActivity(), name, None)
@@ -74,10 +68,10 @@ class RideVacuum(RideEntity, StateVacuumEntity):
 
     @property
     def fan_speed_list(self) -> list[str]:
-        device = self._device
-        if device is None or CAP_FAN_SPEED not in device.capabilities:
+        if "set_fan_speed" not in self.command_map:
             return []
-        speeds = device.state.get("fan_speed_list")
+        device = self._device
+        speeds = device.state_value("fan_speed_list") if device is not None else None
         if isinstance(speeds, list):
             return [str(speed) for speed in speeds]
         return ["low", "medium", "high"]
@@ -87,33 +81,23 @@ class RideVacuum(RideEntity, StateVacuumEntity):
         device = self._device
         if device is None:
             return None
-        speed = device.state.get("fan_speed")
+        speed = device.state_value("fan_speed")
         return str(speed) if speed is not None else None
 
-    async def _command(self, command: str, value: object | None = None) -> None:
-        device = self._device
-        if device is None:
-            raise HomeAssistantError(f"{self.entity_id}: dispositivo non piu' nel catalogo")
-        try:
-            await self.coordinator.client.async_send_command(device.device_id, command, value)
-        except Exception as exc:  # noqa: BLE001 - l'esito va detto all'utente, non inghiottito
-            raise HomeAssistantError(f"{command} su {device.name}: {exc}") from exc
-        await self.coordinator.async_request_refresh()
-
     async def async_start(self) -> None:
-        await self._command("start")
+        await self.async_send("start")
 
     async def async_stop(self, **kwargs: Any) -> None:
-        await self._command("stop")
+        await self.async_send("stop")
 
     async def async_pause(self) -> None:
-        await self._command("pause")
+        await self.async_send("pause")
 
     async def async_return_to_base(self, **kwargs: Any) -> None:
-        await self._command("return_to_base")
+        await self.async_send("return_to_base")
 
     async def async_set_fan_speed(self, fan_speed: str, **kwargs: Any) -> None:
-        await self._command("set_fan_speed", fan_speed)
+        await self.async_send("set_fan_speed", {"fan_speed": fan_speed})
 
 
 def _VacuumActivity() -> Any:

@@ -342,3 +342,67 @@ def test_the_same_request_id_on_another_device_is_another_command(dedup: None) -
     client.post("/api/ha/devices/d2/command", json={"command": "start", "request_id": "1"})
 
     assert seen == ["start", "start"]
+
+
+def test_the_devices_endpoint_carries_the_entities_it_implies() -> None:
+    """Un consumatore che polla una volta sola deve ricevere anche i descrittori."""
+    get_catalog().upsert(
+        "robot1",
+        name="Robot",
+        protocol="mqtt-json",
+        capabilities=["vacuum", "battery"],
+    )
+    payload = _client().get("/api/ha/devices").json()
+    device = payload["devices"][0]
+    platforms = {entity["platform"] for entity in device["entities"]}
+    assert "vacuum" in platforms
+    assert "sensor" in platforms
+
+
+def test_the_entities_route_describes_one_device() -> None:
+    get_catalog().upsert(
+        "ac1",
+        name="AC",
+        protocol="midea",
+        capabilities=["temperature_control", "mode_control"],
+    )
+    response = _client().get("/api/ha/devices/ac1/entities")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["count"] == 1
+    assert body["entities"][0]["platform"] == "climate"
+    assert body["entities"][0]["command_map"]["set_hvac_mode"] == "set_mode"
+
+
+def test_the_entities_route_says_so_for_an_unknown_device() -> None:
+    response = _client().get("/api/ha/devices/nope/entities")
+    assert response.status_code == 404
+    assert response.json()["error"] == "unknown device"
+
+
+def test_the_capabilities_endpoint_lists_the_platforms_a_consumer_may_see() -> None:
+    get_catalog().upsert("d1", capabilities=["battery"])
+    body = _client().get("/api/ha/capabilities").json()
+    assert "battery" in body["capabilities"]
+    assert "climate" in body["platforms"]
+
+
+def test_the_mqtt_discovery_payloads_are_offered_without_a_broker() -> None:
+    """Chi ha gia' un broker deve poter vedere cosa il hub direbbe prima di dirlo."""
+    get_catalog().upsert(
+        "robot1",
+        name="Robot",
+        protocol="mqtt-json",
+        capabilities=["vacuum", "battery"],
+    )
+    body = _client().get("/api/ha/mqtt/discovery").json()
+    assert body["count"] >= 2
+    topics = [message["topic"] for message in body["messages"]]
+    assert any(topic.startswith("homeassistant/vacuum/") for topic in topics)
+    assert all(topic.endswith("/config") for topic in topics)
+
+
+def test_publishing_without_a_broker_is_refused_not_invented() -> None:
+    response = _client().post("/api/ha/mqtt/discovery/publish")
+    assert response.status_code == 409
+    assert response.json()["success"] is False

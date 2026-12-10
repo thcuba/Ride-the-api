@@ -13,6 +13,13 @@ DEFAULT_SCAN_INTERVAL = 30
 CONF_BASE_URL = "base_url"
 CONF_API_KEY = "api_key"
 
+# Il servizio che manda un comando qualunque: l'ultima risorsa per un dispositivo le cui
+# capability il hub conosce ma per cui non esiste ancora una piattaforma dedicata.
+SERVICE_SEND_COMMAND = "send_command"
+ATTR_DEVICE_ID = "device_id"
+ATTR_COMMAND = "command"
+ATTR_PARAMS = "params"
+
 # Capability dichiarate dal catalogo (core/device_catalog.py) e cosa abilitano qui.
 CAP_BATTERY = "battery_monitoring"
 CAP_CLEANING = "cleaning_control"

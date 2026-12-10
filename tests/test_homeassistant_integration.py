@@ -16,6 +16,8 @@ from typing import Any
 
 import pytest
 
+from core.entity_model import SUPPORTED_PLATFORMS
+
 INTEGRATION = Path(__file__).resolve().parent.parent / "custom_components" / "ride_the_api"
 
 
@@ -56,9 +58,45 @@ def test_the_manifest_is_what_home_assistant_needs(manifest: dict[str, Any]) -> 
 
 def test_every_platform_named_in_the_setup_exists() -> None:
     source = (INTEGRATION / "__init__.py").read_text()
-    for platform in ("climate", "sensor", "vacuum"):
+    for platform in (
+        "climate",
+        "sensor",
+        "vacuum",
+        "binary_sensor",
+        "button",
+        "cover",
+        "fan",
+        "light",
+        "switch",
+    ):
         assert f"Platform.{platform.upper()}" in source
         assert (INTEGRATION / f"{platform}.py").is_file()
+
+
+def test_the_platforms_are_the_ones_the_hub_can_describe() -> None:
+    """Ogni piattaforma qui deve corrispondere a una che ``core/entity_model.py`` sa produrre.
+
+    Se il hub smette di emettere una piattaforma, l'entita' qui non comparirebbe mai: meglio
+    accorgersene in un test che a integrazione installata.
+    """
+    source = (INTEGRATION / "__init__.py").read_text()
+    for platform in SUPPORTED_PLATFORMS:
+        if platform in {"media_player", "lock", "camera"}:
+            continue  # il hub li descrive, l'integrazione non li implementa ancora
+        assert f"Platform.{platform.upper()}" in source
+
+
+def test_the_send_command_service_is_registered() -> None:
+    """Senza il servizio, un dispositivo con capability note ma senza piattaforma e' muto."""
+    source = (INTEGRATION / "__init__.py").read_text()
+    assert "async_setup_services" in source
+    assert (INTEGRATION / "services.py").is_file()
+    assert (INTEGRATION / "services.yaml").is_file()
+    const = _load("const")
+    assert const.SERVICE_SEND_COMMAND == "send_command"
+    assert const.ATTR_DEVICE_ID == "device_id"
+    assert const.ATTR_COMMAND == "command"
+    assert const.ATTR_PARAMS == "params"
 
 
 def test_the_translations_cover_every_string_the_config_flow_uses() -> None:

@@ -54,26 +54,59 @@ salvata. La chiave resta nell'entry di Home Assistant e non viene mai scritta ne
 
 ## Cosa crea
 
-Guidato dalle **capability** che il catalogo dichiara, non dal brand:
+Il **hub** decide che cosa è un dispositivo, non l'integrazione. `core/entity_model.py` legge le
+capability che il catalogo dichiara e produce una lista di *descrittori*: piattaforma, nome,
+`device_class`, unità, stato corrente e la mappa dei comandi. L'integrazione non fa che renderli.
 
 | Capability nel catalogo | Entità creata |
 |---|---|
-| `cleaning_control` | `vacuum` con start / stop / pause / return to base |
-| `fan_speed_control` | velocità ventola, sul `vacuum` o sul `climate` |
-| `battery_monitoring` | `sensor` batteria (classe batteria, %) |
-| `mode_control` / `temperature_control` | `climate` con modi, temperatura target e corrente |
-| `indoor_temp_sensor` | temperatura corrente del `climate` |
+| `temperature_control` / `mode_control` / `humidity_control` / `zone_control` | `climate` con modi, temperatura target e corrente, umidità |
+| `fan_speed_control` / `swing_control` | velocità ventola e oscillazione, sul `climate` |
+| `vacuum` / `mop` / `dock_control` | `vacuum` con start / stop / pause / return to base |
+| `cover_control` | `cover` con posizione |
+| `light_control` | `light` con luminosità |
+| `media_control` | `media_player` |
+| `lock_control` | `lock` |
+| `camera` | `camera` |
+| `self_clean` | `button` |
+| `heat_recovery` / `scheduling` | `switch` |
+| `battery` / `power_monitoring` / `energy_reporting` | `sensor` con la classe e l'unità giuste |
+| `indoor_temp_sensor` / `outdoor_temp_sensor` / `humidity_sensor` / `air_quality_sensor` | `sensor` in sola lettura |
+| `position` | `sensor` percentuale |
+| *(nessuna)* | `sensor` con gli attributi grezzi, così il dispositivo resta almeno visibile |
 
 Il `climate` è il pezzo che serve ai condizionatori: senza, un connettore che dichiara
 `mode_control` (Midea in LAN, o qualunque cosa arrivi da Home Assistant) non avrebbe entità
 corrispondenti. La temperatura viene tenuta tra 16 e 30 °C: fuori da lì non è una regolazione. I modi
 dichiarati da un connettore vincono sull'assunzione di default — non tutti sanno fare il caldo.
 
-Un connettore aggiunto domani che dichiara `cleaning_control` compare qui senza toccare il codice
+Un connettore aggiunto domani che dichiara una capability nuova compare qui senza toccare il codice
 dell'integrazione. Questo è il motivo per cui il catalogo è stato fatto prima.
 
 Uno stato che l'integrazione non conosce **non viene inventato**: l'entità resta senza attività
 invece di dire "in pausa" quando non lo è.
+
+### Il servizio `send_command`
+
+Una capability che il hub sa descrivere ma per cui non esiste ancora una piattaforma (per ora
+`media_player`, `lock`, `camera`) non resta muta: il servizio `ride_the_api.send_command` accetta
+`device_id`, `command` e `params` e li inoltra a `POST /api/ha/devices/{id}/command`. È la stessa
+strada che usano le entità, quindi non c'è un secondo percorso da tenere allineato.
+
+## Le tre strade per arrivare in Home Assistant
+
+| Strada | Quando serve | Dove |
+|---|---|---|
+| **MQTT discovery** | hai già un broker e vuoi zero componenti da installare | `core/mqtt_discovery.py`, `GET /api/ha/mqtt/discovery` (anteprima), `POST /api/ha/mqtt/discovery/publish` |
+| **Integrazione HACS** | vuoi config flow, device registry, aree e servizi | `custom_components/ride_the_api/` |
+| **Add-on HAOS** | vuoi che il hub giri *dentro* Home Assistant OS | `deploy/haos/` |
+
+Le tre leggono lo stesso `core/entity_model.py`: non possono divergere su che cosa è un dispositivo.
+
+`GET /api/ha/mqtt/discovery` restituisce i payload senza pubblicare niente — serve a chi ha già un
+broker ma vuole vedere che cosa il hub direbbe, o a chi pubblica con i propri strumenti.
+`POST /api/ha/mqtt/discovery/publish` pubblica sul broker configurato nella sezione `homeassistant`
+della configurazione, e risponde `409` se quel broker non c'è invece di inventare un indirizzo.
 
 ## Cosa non fa
 
@@ -86,12 +119,18 @@ invece di dire "in pausa" quando non lo è.
 
 Verificato, senza Home Assistant:
 
+- la costruzione dei descrittori da `DeviceInfo` + `DeviceState` e dal dizionario piatto del catalogo
+  (`tests/test_entity_model.py`);
 - la traduzione del vocabolario (`mapping.py`) e il rifiuto degli stati sconosciuti;
 - la struttura del pacchetto e il manifest che Home Assistant richiede;
+- che ogni piattaforma nominata in `__init__.py` esista come file e sia una che `entity_model` sa
+  produrre (`tests/test_homeassistant_integration.py`);
 - la copertura delle traduzioni `it`/`en` rispetto a `strings.json`;
 - i comandi inviati sono quelli che gli handler del catalogo già capiscono (`start`, `pause`,
   `stop`, `return_to_base`, `set_mode`, `set_target_temperature`, `set_fan_speed`, `power_on`,
   `power_off`);
+- le rotte `/api/ha/devices`, `/api/ha/devices/{id}/entities`, `/api/ha/capabilities` e le due rotte
+  di discovery MQTT (`tests/test_device_catalog.py`);
 - la struttura del componente secondo il validatore ufficiale di Home Assistant (**hassfest**, in CI).
 
 **Non verificato:** il caricamento dentro un'istanza reale di Home Assistant. Le parti che dipendono
