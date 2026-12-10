@@ -162,6 +162,7 @@ def test_the_entity_has_no_name_of_its_own() -> None:
     chiamata "MOVA E30 Ultra MOVA E30 Ultra". Senza, prende il nome del device."""
     document = _bridge().discovery_document()
     assert "name" not in document
+    assert document["has_entity_name"] is True
     assert document["device"]["name"] == "MOVA E30 Ultra"
 
 
