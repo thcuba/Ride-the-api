@@ -59,8 +59,15 @@ Guidato dalle **capability** che il catalogo dichiara, non dal brand:
 | Capability nel catalogo | Entità creata |
 |---|---|
 | `cleaning_control` | `vacuum` con start / stop / pause / return to base |
-| `fan_speed_control` | velocità ventola sulla stessa entità `vacuum` |
+| `fan_speed_control` | velocità ventola, sul `vacuum` o sul `climate` |
 | `battery_monitoring` | `sensor` batteria (classe batteria, %) |
+| `mode_control` / `temperature_control` | `climate` con modi, temperatura target e corrente |
+| `indoor_temp_sensor` | temperatura corrente del `climate` |
+
+Il `climate` è il pezzo che serve ai condizionatori: senza, un connettore che dichiara
+`mode_control` (Midea in LAN, o qualunque cosa arrivi da Home Assistant) non avrebbe entità
+corrispondenti. La temperatura viene tenuta tra 16 e 30 °C: fuori da lì non è una regolazione. I modi
+dichiarati da un connettore vincono sull'assunzione di default — non tutti sanno fare il caldo.
 
 Un connettore aggiunto domani che dichiara `cleaning_control` compare qui senza toccare il codice
 dell'integrazione. Questo è il motivo per cui il catalogo è stato fatto prima.
@@ -82,7 +89,10 @@ Verificato, senza Home Assistant:
 - la traduzione del vocabolario (`mapping.py`) e il rifiuto degli stati sconosciuti;
 - la struttura del pacchetto e il manifest che Home Assistant richiede;
 - la copertura delle traduzioni `it`/`en` rispetto a `strings.json`;
-- i comandi inviati sono quelli che gli handler del catalogo già capiscono.
+- i comandi inviati sono quelli che gli handler del catalogo già capiscono (`start`, `pause`,
+  `stop`, `return_to_base`, `set_mode`, `set_target_temperature`, `set_fan_speed`, `power_on`,
+  `power_off`);
+- la struttura del componente secondo il validatore ufficiale di Home Assistant (**hassfest**, in CI).
 
 **Non verificato:** il caricamento dentro un'istanza reale di Home Assistant. Le parti che dipendono
 da HA (`coordinator`, `entity`, piattaforme) non sono state eseguite in HA. Va provato installando il

@@ -1,0 +1,30 @@
+name: hassfest
+
+# Validazione ufficiale del componente (manifest, traduzioni, struttura) secondo Home Assistant.
+# E' il modo di sapere se l'integrazione e' ben formata senza avere HA in locale.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "custom_components/**"
+      - "hacs.json"
+      - ".github/workflows/hassfest.yml"
+  pull_request:
+    paths:
+      - "custom_components/**"
+      - "hacs.json"
+      - ".github/workflows/hassfest.yml"
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master

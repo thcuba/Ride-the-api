@@ -56,7 +56,7 @@ def test_the_manifest_is_what_home_assistant_needs(manifest: dict[str, Any]) -> 
 
 def test_every_platform_named_in_the_setup_exists() -> None:
     source = (INTEGRATION / "__init__.py").read_text()
-    for platform in ("sensor", "vacuum"):
+    for platform in ("climate", "sensor", "vacuum"):
         assert f"Platform.{platform.upper()}" in source
         assert (INTEGRATION / f"{platform}.py").is_file()
 
@@ -97,3 +97,41 @@ def test_a_device_without_a_name_still_gets_one(mapping: Any) -> None:
 def test_the_commands_are_the_ones_the_catalog_handlers_understand(mapping: Any) -> None:
     """Parole nuove qui vorrebbero dire due vocabolari da tenere allineati."""
     assert set(mapping.COMMANDS_CLEANING) == {"start", "pause", "stop", "return_to_base"}
+
+
+def test_an_unknown_hvac_mode_is_not_invented(mapping: Any) -> None:
+    assert mapping.hvac_mode_for({"mode": "cool"}) == "cool"
+    assert mapping.hvac_mode_for({"mode": "HEAT"}) == "heat"
+    assert mapping.hvac_mode_for({"mode": "turbo"}) is None
+    assert mapping.hvac_mode_for({}) is None
+
+
+def test_the_declared_modes_win_over_the_default_assumption(mapping: Any) -> None:
+    """Se un connettore dichiara i suoi modi, quelli valgono: non tutti sanno fare il caldo."""
+    declared = mapping.supported_hvac_modes({"hvac_modes": ["cool", "dry", "nonsense"]})
+    assert declared == ["cool", "dry"]
+    assert mapping.supported_hvac_modes({}) == list(mapping.HVAC_MODES)
+
+
+def test_a_temperature_outside_the_sane_range_is_clamped(mapping: Any) -> None:
+    """Fuori da 16-30 l'utente sta sbagliando stanza, non impostando un valore."""
+    wanted = 22.0
+    assert mapping.target_temperature({"target_temperature": wanted}) == wanted
+    assert mapping.target_temperature({"target_temperature": 45}) == mapping.MAX_TEMP
+    assert mapping.target_temperature({"target_temperature": 2}) == mapping.MIN_TEMP
+    assert mapping.target_temperature({}) is None
+    assert mapping.target_temperature({"target_temperature": True}) is None
+
+
+def test_the_current_temperature_is_read_where_the_catalog_puts_it(mapping: Any) -> None:
+    indoor = 21.5
+    assert mapping.current_temperature({"indoor_temperature": indoor}) == indoor
+    other = 19.0
+    assert mapping.current_temperature({"current_temperature": other}) == other
+    assert mapping.current_temperature({}) is None
+
+
+def test_power_is_only_on_when_the_catalog_says_so(mapping: Any) -> None:
+    assert mapping.is_on({"power": True}) is True
+    assert mapping.is_on({"power": False}) is False
+    assert mapping.is_on({}) is False
