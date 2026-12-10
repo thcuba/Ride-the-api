@@ -115,9 +115,11 @@ def test_topic_schema_rejects_a_different_shape() -> None:
 
 def test_topic_schema_formats_back() -> None:
     schema = TopicSchema(TOPIC_PATTERN)
+    # Leading and trailing slashes are part of an MQTT topic: they must survive formatting.
     assert schema.format(channel="result", device_id="d", uid="u", model="m", region="eu") == (
-        "result/d/u/m/eu"
+        "/result/d/u/m/eu/"
     )
+    assert TopicSchema("a/b").format() == "a/b"
 
 
 # ── envelope ────────────────────────────────────────────────────────────────────────────
@@ -386,7 +388,7 @@ def test_result_topic_is_rendered_only_when_configured() -> None:
     request = asyncio.run(
         configured.parse_request(_request(channel="ctrl", body=_envelope("action", {})))
     )
-    assert configured.result_topic(request) == "ctrl/dev-1"
+    assert configured.result_topic(request) == "/ctrl/dev-1/"
 
 
 # ── state, info and honesty ─────────────────────────────────────────────────────────────

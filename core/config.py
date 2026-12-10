@@ -583,6 +583,25 @@ class TLSDecryptConfig(BaseModel):
 # ── Protocol Server Configs ─────────────────────────────────────────────────────
 
 
+class MQTTRespondConfig(BaseModel):
+    """Answers the calls a device makes to its cloud (see ``core.device_responder``).
+
+    A connected device does not only publish: it asks for the time, an upload URL, an
+    acknowledgement, and waits on its result topic. Without an answer it stays connected but
+    never considers itself in the cloud. Disabled by default: silence is the previous
+    behaviour and must stay reachable.
+    """
+
+    enabled: bool = False
+    # Where replies go. Placeholders come from the topic pattern of the incoming call.
+    result_topic: str = "/result/{device_id}/"
+    # Method name -> generic handler key: "ack", "time", "upload_urls", "upload_url".
+    methods: dict[str, str] = Field(default_factory=dict)
+    # Used to build upload URLs the device will call back on; empty means local:// placeholders.
+    advertise_host: str = ""
+    upload_http_port: int = 0
+
+
 class MQTTServerConfig(BaseModel):
     """MQTT broker server configuration."""
 
@@ -591,6 +610,7 @@ class MQTTServerConfig(BaseModel):
     port: int = 1883
     port_tls: int = 8883
     tls_enabled: bool = False
+    respond: MQTTRespondConfig = Field(default_factory=MQTTRespondConfig)
     max_packet_size: int = 268435  # 256KB
     topic_filters: list[str] = Field(default_factory=lambda: ["#"])
     upstream_host: str | None = None
