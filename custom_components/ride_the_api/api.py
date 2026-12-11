@@ -51,6 +51,10 @@ class RideApiClient:
         """The catalog. Never contains credentials: the API is built that way."""
         return await self._request("GET", "/api/ha/devices")
 
+    async def async_get_events(self, limit: int = 50) -> dict[str, Any]:
+        """Gli ultimi fatti puntuali. Lo stato dice com'e' adesso, questo dice cos'e' successo."""
+        return await self._request("GET", f"/api/ha/events?limit={limit}")
+
     async def async_send_command(
         self, device_id: str, command: str, value: object | None = None
     ) -> dict[str, Any]:

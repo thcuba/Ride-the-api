@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 import time as _time
 import types
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -32,7 +33,14 @@ from core.connectors import (
     register_connector,
     report_all,
 )
-from core.connectors.discovery import MAX_HOSTS, discover, discover_midea, hosts_in, probe_ports
+from core.connectors.discovery import (
+    KNOWN_PORTS,
+    MAX_HOSTS,
+    discover,
+    discover_midea,
+    hosts_in,
+    probe_ports,
+)
 from core.connectors.homeassistant import (
     HomeAssistantConnector,
     HomeAssistantImportSpec,
@@ -41,6 +49,7 @@ from core.connectors.homeassistant import (
 from core.connectors.midea import FAN_VALUES, MODE_VALUES, MideaConnector, MideaDeviceSpec
 from core.connectors.registry import registered_names
 from core.device_catalog import CommandOutcome, configure_catalog, get_catalog
+from core.safety import get_safety_gate
 
 
 @pytest.fixture(autouse=True)
@@ -348,6 +357,65 @@ def test_homeassistant_error_status_is_a_refusal() -> None:
     assert outcome is CommandOutcome.ERROR
 
 
+# ── quiet hours su un dispositivo importato ─────────────────────────────────────────────
+
+
+def _ha_with_quiet_hours(quiet_hours: str | None, inhibit_topic: str | None = None) -> Any:
+    spec = _ha_spec()
+    spec.quiet_hours = quiet_hours
+    spec.inhibit_topic = inhibit_topic
+    connector = HomeAssistantConnector(spec, client_factory=lambda _spec: FakeHomeAssistant({}))
+    connector._register_all()
+    return connector
+
+
+def test_an_imported_device_without_quiet_hours_has_no_rule() -> None:
+    """Una regola vuota e' peggio di nessuna regola: il preflight la conterebbe come protezione."""
+    _ha_with_quiet_hours(None)
+    assert "haier-washer" not in get_safety_gate().list_devices()
+
+
+def test_quiet_hours_hold_a_start_inside_the_window() -> None:
+    _ha_with_quiet_hours("22:00-07:00")
+    at_night = datetime(2024, 1, 1, 23, 30, tzinfo=UTC)
+    outcome, message = get_catalog().command("haier-washer", "start", defer_until=at_night)
+    assert outcome is CommandOutcome.REFUSED
+    assert "quiet" in message.lower()
+
+
+def test_quiet_hours_let_a_start_through_outside_the_window() -> None:
+    _ha_with_quiet_hours("22:00-07:00")
+    midday = datetime(2024, 1, 1, 12, 0, tzinfo=UTC)
+    outcome, _message = get_catalog().command("haier-washer", "start", defer_until=midday)
+    assert outcome is CommandOutcome.OK
+
+
+def test_quiet_hours_never_hold_a_stop() -> None:
+    """Una casa a cui non si puo' dire di fermarsi non e' una casa sicura."""
+    _ha_with_quiet_hours("22:00-07:00")
+    at_night = datetime(2024, 1, 1, 23, 30, tzinfo=UTC)
+    outcome, _message = get_catalog().command("haier-washer", "stop", defer_until=at_night)
+    assert outcome is not CommandOutcome.REFUSED
+
+
+def test_the_window_is_judged_when_the_command_would_run_not_when_it_was_asked() -> None:
+    """Accettato alle 21:59, eseguito alle 22:01: e' il secondo orario che conta."""
+    _ha_with_quiet_hours("22:00-07:00")
+    accepted = datetime(2024, 1, 1, 21, 59, tzinfo=UTC)
+    runs_at = datetime(2024, 1, 1, 22, 1, tzinfo=UTC)
+    assert get_catalog().command("haier-washer", "start", defer_until=accepted)[0] is (
+        CommandOutcome.OK
+    )
+    assert get_catalog().command("haier-washer", "start", defer_until=runs_at)[0] is (
+        CommandOutcome.REFUSED
+    )
+
+
+def test_an_inhibit_topic_alone_registers_a_rule() -> None:
+    _ha_with_quiet_hours(None, inhibit_topic="homeassistant/inhibit")
+    assert "haier-washer" in get_safety_gate().list_devices()
+
+
 # ── configuration ───────────────────────────────────────────────────────────────────────
 
 
@@ -463,7 +531,14 @@ def test_the_connector_report_carries_no_credential() -> None:
     connector = _ThirdPartyConnector({"token": "s3gr3t0"})
     payload = report_all([connector])
     assert "s3gr3t0" not in str(payload)
-    assert set(payload[0]) == {"name", "kind", "running", "devices", "last_error"}
+    assert set(payload[0]) == {
+        "name",
+        "kind",
+        "running",
+        "devices",
+        "last_error",
+        "profile_id",
+    }
 
 
 def test_discovery_bounds_a_huge_subnet_instead_of_scanning_forever() -> None:
@@ -527,5 +602,7 @@ def test_the_port_scan_is_parallel_not_sequential(monkeypatch: Any) -> None:
     started = _time.time()
     found = probe_ports(hosts, timeout=0.05)
     elapsed = _time.time() - started
-    assert [device.host for device in found] == ["10.0.0.5", "10.0.0.5"]
+    # un host trovato per ogni porta che lo scanner conosce: aggiungere una porta non deve
+    # rompere il test, ma nemmeno passare inosservato
+    assert [device.host for device in found] == ["10.0.0.5"] * len(KNOWN_PORTS)
     assert elapsed < 1.0, f"lo scan e' andato in serie ({elapsed:.1f}s)"

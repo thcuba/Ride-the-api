@@ -105,6 +105,13 @@ def build_discovery_payload(
 
     if entity.state_attributes:
         payload["json_attributes_topic"] = f"{node_id}/{object_id}/attributes"
+    if entity.platform == "event" and entity.state_attributes:
+        # Home Assistant rifiuta un'entita' ``event`` senza ``event_types``, e li vuole in
+        # cima al payload, non dentro gli attributi. Sono gli stessi valori che l'entita'
+        # dichiara: qui si spostano soltanto dove il protocollo di discovery li cerca.
+        event_types = entity.state_attributes.get("event_types")
+        if event_types:
+            payload["event_types"] = list(event_types)
 
     return topic, payload
 

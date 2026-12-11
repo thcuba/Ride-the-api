@@ -179,6 +179,111 @@ async def list_events(limit: int = 20) -> JSONResponse:
     return JSONResponse({"events": _catalog().recent_events(limit)})
 
 
+@router.get("/api/ha/preflight")
+async def run_preflight(only: str | None = None) -> JSONResponse:
+    """Cosa e' rotto adesso, detto in un posto solo e senza segreti.
+
+    ``?only=mqtt,certs`` limita i gruppi: un gruppo rotto non deve impedire di leggerne un altro.
+    """
+    from core import preflight, server  # noqa: PLC0415 - lazy, come per gli altri router
+
+    selected = [name for name in only.split(",") if name.strip()] if only else None
+    config = server.config_manager.config
+    try:
+        report = await asyncio.to_thread(
+            preflight.run,
+            catalog=_catalog(),
+            connectors=getattr(server, "connectors", []),
+            ha_config=config.homeassistant,
+            cloud_config=config.cloudapi,
+            cert_manager=getattr(server, "cert_manager", None),
+            only=selected,
+        )
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse(report.to_dict())
+
+
+@router.get("/api/ha/devices/{device_id}/cycles")
+async def list_cycles(device_id: str, limit: int = 50) -> JSONResponse:
+    """Lo storico dei cicli di un dispositivo, dal piu' vecchio al piu' recente.
+
+    Un dispositivo che non dichiara ``cycle_history`` risponde con una lista vuota, non con un
+    errore: "non ne tiene" e' un fatto, non un guasto.
+    """
+    device = _catalog().get(device_id)
+    if device is None:
+        return JSONResponse({"error": "unknown device"}, status_code=404)
+    return JSONResponse({"device_id": device_id, "cycles": _catalog().cycles(device_id, limit)})
+
+
+@router.get("/api/ha/profiles")
+async def list_profiles() -> JSONResponse:
+    """I profili dichiarati, e i file che non si sono potuti leggere.
+
+    Un profilo invalido compare in ``errors`` e non impedisce agli altri di valere: un file
+    sbagliato per un dispositivo non deve spegnere gli altri.
+    """
+    from core.device_profile import load_profiles  # noqa: PLC0415
+
+    profiles, errors = load_profiles()
+    return JSONResponse(
+        {
+            "profiles": [profile.to_dict() for profile in profiles],
+            "errors": [{"source": error.source, "reason": error.reason} for error in errors],
+            "count": len(profiles),
+        }
+    )
+
+
+@router.get("/api/ha/profiles/{profile_id}")
+async def get_profile(profile_id: str) -> JSONResponse:
+    """Un profilo, con la regola che ne deriva: risponde a "perche' e' stato rifiutato?"."""
+    from core.device_profile import load_profiles  # noqa: PLC0415
+
+    profiles, _ = load_profiles()
+    for profile in profiles:
+        if profile.id == profile_id:
+            rule = profile.combined_rule()
+            return JSONResponse(
+                {
+                    "profile": profile.to_dict(),
+                    "rule": None
+                    if rule is None
+                    else {
+                        "name": rule.name,
+                        "quiet_hours": rule.quiet_hours,
+                        "inhibit_key": rule.inhibit_key,
+                        "exempt": sorted(rule.exempt),
+                        "required_keys": sorted(rule.required_keys),
+                        "ranges": {key: list(bounds) for key, bounds in rule.ranges.items()},
+                    },
+                }
+            )
+    return JSONResponse({"error": "unknown profile"}, status_code=404)
+
+
+@router.post("/api/ha/profiles/validate")
+async def validate_profile(request: Request) -> JSONResponse:
+    """Valida un profilo prima di scriverlo su disco.
+
+    Il corpo e' il profilo stesso. La risposta e' la stessa forma che userebbe il preflight, cosi'
+    chi prepara un profilo per un dispositivo nuovo sa *adesso* cosa non va, invece di scoprirlo
+    al primo comando rifiutato.
+    """
+    from core.device_profile import DeviceProfile  # noqa: PLC0415
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - un corpo illeggibile e' un errore di validazione
+        return JSONResponse({"valid": False, "reason": "body is not valid JSON"}, status_code=400)
+    try:
+        profile = DeviceProfile.model_validate(body)
+    except Exception as exc:  # noqa: BLE001 - il messaggio di pydantic e' la parte utile
+        return JSONResponse({"valid": False, "reason": str(exc)}, status_code=422)
+    return JSONResponse({"valid": True, "profile": profile.to_dict()})
+
+
 @router.post("/api/ha/devices/{device_id}/command")
 async def send_command(device_id: str, request: Request) -> JSONResponse:
     """Send one command to a device through its adapter's handler.
@@ -188,6 +293,10 @@ async def send_command(device_id: str, request: Request) -> JSONResponse:
     An optional ``request_id`` makes the call idempotent for a short window: a sender that
     retries the same id gets the answer it already got instead of applying the change twice.
     Without an id nothing is remembered, because there is nothing to recognise a retry by.
+
+    ``defer_until`` (ISO 8601) declares the moment the command will actually run. The quiet
+    hours and the inhibit flag are judged at *that* moment, not now: a job scheduled for 07:00
+    must not be accepted at 23:00 and then run at 23:00.
     """
     try:
         body = await request.json()
@@ -198,8 +307,20 @@ async def send_command(device_id: str, request: Request) -> JSONResponse:
     command = body.get("command")
     if not command:
         return JSONResponse({"success": False, "error": "no command"}, status_code=400)
+    from datetime import datetime  # noqa: PLC0415
+
     from core.dedup import get_dedup_cache  # noqa: PLC0415
     from core.device_catalog import CommandOutcome  # noqa: PLC0415
+
+    defer_until: datetime | None = None
+    raw_defer = body.get("defer_until")
+    if raw_defer:
+        try:
+            defer_until = datetime.fromisoformat(str(raw_defer))
+        except ValueError:
+            return JSONResponse(
+                {"success": False, "error": "defer_until must be ISO 8601"}, status_code=400
+            )
 
     request_id = body.get("request_id")
     if request_id is None or str(request_id) == "":
@@ -212,7 +333,9 @@ async def send_command(device_id: str, request: Request) -> JSONResponse:
             logger.info("API: request %r su %s era un duplicato", request_id, device_id)
             return JSONResponse({**payload, "duplicate": True}, status_code=cached_status)
 
-    outcome, message = _catalog().command(device_id, str(command), body.get("value"))
+    outcome, message = _catalog().command(
+        device_id, str(command), body.get("value"), defer_until=defer_until
+    )
     ok = outcome is CommandOutcome.OK
     logger.info("API: comando %r su %s -> %s", command, device_id, outcome)
     status = 200 if ok else (404 if outcome is CommandOutcome.UNKNOWN_DEVICE else 409)

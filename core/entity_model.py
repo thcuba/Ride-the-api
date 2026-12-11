@@ -38,6 +38,9 @@ SUPPORTED_PLATFORMS: tuple[str, ...] = (
     "button",
     "sensor",
     "binary_sensor",
+    # Un fatto puntuale, non uno stato: "il ciclo e' finito" non si legge da un valore che
+    # resta li'. Un consumatore che non la implementa la ignora, come per ogni altra.
+    "event",
 )
 
 # Capabilities that collapse into a single composite entity.
@@ -327,6 +330,29 @@ def _sensor_entities(
     ]
 
 
+def _event_entities(
+    info: DeviceInfo, capabilities: set[DeviceCapability]
+) -> list[EntityDescriptor]:
+    """Un'entita' ``event`` per chi dichiara di saper finire un ciclo.
+
+    Non ha ``command_map``: un evento si osserva, non si comanda. Il tipo dichiarato e' quello
+    che il catalogo emette davvero (``cycle_done``), cosi' un consumatore sa cosa aspettarsi
+    invece di indovinarlo.
+    """
+    if DeviceCapability.CYCLE_HISTORY not in capabilities:
+        return []
+    base_name = info.name or info.device_id
+    return [
+        _descriptor(
+            info,
+            "cycle",
+            "event",
+            f"{base_name} cycle",
+            state_attributes={"event_types": ["cycle_done"]},
+        )
+    ]
+
+
 def build_entities(
     info: DeviceInfo,
     state: DeviceState | None = None,
@@ -348,6 +374,9 @@ def build_entities(
 
     # Letture, sempre in sola lettura.
     entities.extend(_sensor_entities(info, state, capabilities))
+
+    # Fatti puntuali: un ciclo che finisce non e' uno stato che resta.
+    entities.extend(_event_entities(info, capabilities))
 
     # Un dispositivo che sa solo accendersi merita comunque un'entita'.
     if (

@@ -71,6 +71,7 @@ capability che il catalogo dichiara e produce una lista di *descrittori*: piatta
 | `self_clean` | `button` |
 | `heat_recovery` / `scheduling` | `switch` |
 | `battery` / `power_monitoring` / `energy_reporting` | `sensor` con la classe e l'unità giuste |
+| `cycle_history` | `event` con `event_types: ["cycle_done"]`, più lo storico su `/api/ha/devices/{id}/cycles` |
 | `indoor_temp_sensor` / `outdoor_temp_sensor` / `humidity_sensor` / `air_quality_sensor` | `sensor` in sola lettura |
 | `position` | `sensor` percentuale |
 | *(nessuna)* | `sensor` con gli attributi grezzi, così il dispositivo resta almeno visibile |
@@ -123,6 +124,79 @@ Una capability che il hub sa descrivere ma per cui non esiste ancora una piattaf
 `device_id`, `command` e `params` e li inoltra a `POST /api/ha/devices/{id}/command`. È la stessa
 strada che usano le entità, quindi non c'è un secondo percorso da tenere allineato.
 
+### I cicli di lavoro
+
+Un robot che finisce di pulire è un evento, non un cambio di stato: lo stato torna a `idle` e
+l'informazione — quanto è durato, con che programma, quanta energia — va persa se nessuno la scrive.
+Un dispositivo che dichiara `cycle_history` la scrive.
+
+L'entità è un `event` con un solo tipo, `cycle_done`. In Home Assistant un `event` è la piattaforma
+giusta per "è successo qualcosa": non ha uno stato da interpretare, ha un momento, e le automazioni
+si agganciano a quello. Il payload MQTT porta `event_types` in cima, dove Home Assistant lo cerca.
+
+Lo storico è in `core/cycle_history.py`, su file, con un tetto di record (`DEFAULT_MAX_RECORDS`) e
+una scrittura atomica. Un file corrotto non viene sovrascritto: lo store si dichiara `degraded` e
+smette di scrivere, perché distruggere una storia illeggibile è peggio che non aggiungerne.
+
+```sh
+# gli ultimi eventi emessi dal catalogo
+curl -s -H "X-API-Key: $RIDE_API_KEY" http://ride-the-api.local:8911/api/ha/events
+
+# i cicli di un dispositivo
+curl -s -H "X-API-Key: $RIDE_API_KEY" http://ride-the-api.local:8911/api/ha/devices/robot-cucina/cycles
+```
+
+Che cosa sia un ciclo lo decide il profilo del dispositivo, non il connettore: vedi
+[device profiles](device-profiles.md).
+
+### Le ore tranquille, e il freno
+
+Due dispositivi in due stanze diverse hanno lo stesso problema: il robot che parte alle 6:30, il
+condizionatore che riparte dopo un blackout. Il gate in `core/safety.py` risolve entrambi con due
+campi, e vale per qualunque connettore, non solo per questo.
+
+```yaml
+connectors:
+  homeassistant:
+    quiet_hours: "23:00-07:00"   # niente comandi in questa finestra
+    inhibit_topic: ride/inhibit  # un topic MQTT che vale "1" ferma tutto
+```
+
+La finestra attraversa la mezzanotte senza casi speciali (`parse_window` / `in_window`). Un comando
+**esente** passa comunque: stop, pausa, spegnimento, dock. Un meccanismo di sicurezza che impedisce
+di fermare un robot non è un meccanismo di sicurezza, è un guasto. La lista di base è
+`DEFAULT_EXEMPT`, e un profilo può aggiungerne.
+
+Un comando bloccato non sparisce: `POST /api/ha/devices/{id}/command` accetta `defer_until` (ISO
+8601) e il comando viene eseguito quando la finestra si chiude, invece di essere rifiutato e
+dimenticato.
+
+### Il preflight
+
+Prima di dichiarare che qualcosa non funziona, vale la pena chiedersi se è configurato. `GET
+/api/ha/preflight` risponde a quella domanda in un colpo solo: catalogo, connettori, broker MQTT,
+API cloud, certificati, gate, profili.
+
+```sh
+curl -s -H "X-API-Key: $RIDE_API_KEY" http://ride-the-api.local:8911/api/ha/preflight
+curl -s -H "X-API-Key: $RIDE_API_KEY" "http://ride-the-api.local:8911/api/ha/preflight?only=certs"
+```
+
+Ogni controllo ha un esito esplicito — `pass`, `warn`, `fail`, `skip` — e uno `skip` è
+un'informazione, non un silenzio: "non ho potuto verificarlo" e "va bene" sono cose diverse e
+restano distinte. I certificati in scadenza entro 30 giorni sono un `warn`, non un `fail`, perché
+un certificato che scade domani funziona oggi.
+
+Lo stesso codice gira come comando, per chi vuole guardare prima di avviare:
+
+```sh
+python -m core.preflight
+python -m core.preflight --only certs --only mqtt
+```
+
+L'add-on lo esegue all'avvio e scrive l'esito nel log, senza bloccare: un preflight che impedisce
+l'avvio sarebbe un secondo modo di rompere l'installazione.
+
 ## Le tre strade per arrivare in Home Assistant
 
 | Strada | Quando serve | Dove |
@@ -173,6 +247,15 @@ Verificato, senza Home Assistant:
   (`tests/test_device_catalog.py`);
 - le rotte `/api/ha/devices`, `/api/ha/devices/{id}/entities`, `/api/ha/capabilities` e le due rotte
   di discovery MQTT (`tests/test_device_catalog.py`);
+- le rotte nuove: `/api/ha/events`, `/api/ha/devices/{id}/cycles`, `/api/ha/profiles`,
+  `/api/ha/profiles/{id}`, `/api/ha/profiles/validate`, `/api/ha/preflight`
+  (`tests/test_device_profile.py`, `tests/test_preflight.py`);
+- il gate delle ore tranquille e dell'inibizione, compresi gli esenti e la finestra che attraversa
+  la mezzanotte (`tests/test_safety.py`, `tests/test_connectors.py`);
+- lo storico dei cicli, compreso il rifiuto di sovrascrivere un file corrotto
+  (`tests/test_device_profile.py`);
+- il preflight, gruppo per gruppo, compresi i certificati in scadenza e i controlli dichiarati dai
+  profili (`tests/test_preflight.py`);
 - la struttura del componente secondo il validatore ufficiale di Home Assistant (**hassfest**, in CI).
 
 **Non verificato:** il caricamento dentro un'istanza reale di Home Assistant. Le parti che dipendono

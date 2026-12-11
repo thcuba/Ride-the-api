@@ -63,8 +63,8 @@ curl -s -H "X-API-Key: $RIDE_API_KEY" \
 ```
 
 Without a subnet it uses only broadcast (Midea devices announce themselves on UDP 6445). With a
-subnet it also probes the ports this project understands (6445 Midea, 56800 Haier), bounded to 1024
-hosts so a `/16` cannot turn into a coffee break.
+subnet it also probes the ports this project understands (6445 Midea, 56800 Haier, 19974 MOVA,
+19973 Dreame), bounded to 1024 hosts so a `/16` cannot turn into a coffee break.
 
 A discovery result carries identity, not credentials: what answered, on which host and port, and
 what it will need next.
@@ -136,6 +136,9 @@ package must not stop your devices from starting.
 - **never raise out of a background thread**: use `ConnectorBase._guarded_run`, and put the error in
   `report()` where it can be read at 22:00.
 - **keep secrets out of logs, reports and state**.
+- **say which profile it is serving**, if any: `ConnectorBase(name, profile_id=...)` puts it in
+  `report()`, so "which device is this?" is answerable from `/api/ha/connectors` instead of from the
+  configuration file. See [device profiles](device-profiles.md).
 
 ## What ships today
 
@@ -143,6 +146,49 @@ package must not stop your devices from starting.
 |---|---|---|---|
 | `midea` | native | Midea M-Smart on 6445, encrypted V3, via [`midea-local`](https://github.com/rokam/midea-local) (MIT) | Wired and unit-tested; **not yet verified on a real appliance** |
 | `homeassistant` | borrowed | Imports appliances from an existing Home Assistant integration (Haier via `haismart`, anything else) | Wired and unit-tested against a fake Home Assistant |
+| `mova` | native | MOVA and Dreame robot vacuums, spoken to directly on their own MQTT broker (19974 / 19973) | Wired and unit-tested against a fake broker; **not yet verified on a real robot** |
 
 Report the result when you try one on real hardware — including when it fails. A connector that
 claims more than it has been shown to do is worse than an honest gap.
+
+## The MOVA/Dreame robot
+
+A robot of this family keeps the broker name it learned when it was paired with the vendor app, and
+it keeps talking to it. Point that name at us and the robot connects here, publishes its state on
+`/status/<DID>/...` and takes commands on `/ctrl/<DID>/`. No cloud, no account, no polling: the
+robot pushes.
+
+```yaml
+connectors:
+  mova:
+    enabled: true
+    devices:
+      - device_id: robot-cucina
+        did: 12345                 # the robot's own id, as it appears in its topics
+        host: 192.168.178.60
+        port: 19974                # 19973 for a Dreame
+        name: Cucina
+        model: L10s
+        vendor: MOVA
+        username: user
+        password: ${MOVA_PASSWORD} # env var, not the value
+        ca_file: /data/mova-ca.pem # the chain the robot accepts; see below
+        profile_id: mova-dreame
+        poll_interval: 60
+```
+
+Three things are worth knowing before you configure one:
+
+- **the robot pins a private vendor root CA.** The chain it accepts is the deployment's to supply,
+  and this repository ships none. Without `ca_file` the connector does not verify the certificate:
+  the robot is on the LAN, and refusing to connect would be worse than connecting to the wrong
+  robot. Supply the chain if you can.
+- **`paho-mqtt` is an extra**, not a base dependency: `pip install 'ride-the-api[mqtt]'`. Without it
+  the connector reports `paho-mqtt is not installed` in `report()` instead of failing at import.
+- **the profile is what makes the robot a device.** `core/device_profiles/mova-dreame.json` declares
+  its capabilities, its state map, its commands and its cycle spec; see
+  [device profiles](device-profiles.md). Without a profile the connector still works, using the
+  built-in tables, but it records no cycle history and cannot write properties.
+
+The robot's own vocabulary (`siid`/`piid`/`aiid`) is reproduced as data in `core/connectors/mova.py`
+and credited in `THIRD_PARTY_NOTICES.md`.

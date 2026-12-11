@@ -69,6 +69,9 @@ class DeviceCapability(StrEnum):
     # lavatrice che lava. Il nome dice cosa promette, non che cosa sia il prodotto.
     CLEANING_CONTROL = "cleaning_control"
     BATTERY_MONITORING = "battery_monitoring"
+    # Un dispositivo che tiene traccia dei propri cicli: ogni lavoro ha un inizio, una fine e un
+    # esito, e la storia sopravvive al riavvio. Il nome dice cosa promette, non che prodotto sia.
+    CYCLE_HISTORY = "cycle_history"
     # Vocabolario per cio' che non e' clima ne' pulizia. Ogni voce dice cosa il dispositivo
     # promette, mai che marca sia: un adapter nuovo dichiara queste, non un tipo di prodotto.
     VACUUM = "vacuum"
