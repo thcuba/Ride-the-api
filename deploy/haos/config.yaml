@@ -32,6 +32,8 @@ options:
   mqtt_username: ""
   mqtt_password: ""
   discovery_prefix: homeassistant
+  quiet_hours: ""
+  inhibit_topic: ""
 schema:
   log_level: list(debug|info|warning|error)
   proxy_port: port
@@ -42,3 +44,5 @@ schema:
   mqtt_username: str
   mqtt_password: password
   discovery_prefix: str
+  quiet_hours: str?
+  inhibit_topic: str?

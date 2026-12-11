@@ -57,6 +57,10 @@ _datas = [
     (str(REPO_ROOT / "webui"), "webui"),
     (str(REPO_ROOT / "assets"), "assets"),
     (str(REPO_ROOT / "core/pattern_db/schemas"), "core/pattern_db/schemas"),
+    # Device profiles: the declarative descriptions of devices the hub can drive. A profile
+    # that is missing from the bundle is a device that silently does not exist, so they ship
+    # with the binary the same way the pattern schemas do.
+    (str(REPO_ROOT / "core/device_profiles"), "core/device_profiles"),
     # Self-update scripts: the "Update" button (POST /api/system/update) shells
     # out to deploy/update.sh (and deploy/rideapi for prebuilt bundles). In the
     # frozen layout they land in _internal/deploy/ and are resolved via

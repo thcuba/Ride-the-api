@@ -48,6 +48,7 @@ class ConnectorReport:
     running: bool = False
     devices: list[str] = field(default_factory=list)
     last_error: str | None = None
+    profile_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -56,6 +57,7 @@ class ConnectorReport:
             "running": self.running,
             "devices": list(self.devices),
             "last_error": self.last_error,
+            "profile_id": self.profile_id,
         }
 
 
@@ -87,8 +89,11 @@ class ConnectorBase:
 
     kind: ConnectorKind = ConnectorKind.NATIVE
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, profile_id: str = "") -> None:
         self.name = name
+        # Il profilo che questo connettore istanzia, se ne ha uno: un connettore generico
+        # puo' servire piu' profili, e allora ognuno ha il suo.
+        self.profile_id = profile_id
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._devices: list[str] = []
@@ -115,6 +120,7 @@ class ConnectorBase:
             running=self._thread is not None and self._thread.is_alive(),
             devices=list(self._devices),
             last_error=self._last_error,
+            profile_id=self.profile_id,
         )
 
     # ── to implement ─────────────────────────────────────────────────────────────────────

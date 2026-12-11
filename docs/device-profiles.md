@@ -1,0 +1,141 @@
+# Device profiles: a device described, not coded
+
+A connector knows how to *talk* to a family of devices. A profile says what one device *is*: which
+capabilities it has, which of its own words mean which canonical state, which commands it accepts,
+which of those may be held, and what a finished work cycle looks like.
+
+The point is that adding a device should not mean editing Python. A profile is a JSON file in
+`core/device_profiles/`, and the same file works for the shipped connectors, for a connector
+installed as a separate package, and for a device nobody has written a connector for yet.
+
+```
+core/device_profiles/mova-dreame.json
+        │
+        ├── capabilities ──→ core/entity_model.py ──→ Home Assistant entities
+        ├── state_map    ──→ canonical state      ──→ /api/ha/devices
+        ├── commands     ──→ safety rules        ──→ the gate before every command
+        ├── cycles       ──→ cycle history       ──→ /api/ha/devices/{id}/cycles
+        └── checks       ──→ preflight           ──→ /api/ha/preflight
+```
+
+## The shape
+
+```json
+{
+  "id": "mova-dreame",
+  "name": "MOVA / Dreame robot vacuum",
+  "vendor": "MOVA",
+  "model": "generic",
+  "connector": "mova",
+  "protocol": "mova-mqtt",
+  "capabilities": ["vacuum", "mop", "dock_control", "cycle_history"],
+  "state_map": { "power": "state", "battery": "battery_level" },
+  "commands": {
+    "start": { "handler": "start", "exempt": true },
+    "set_mode": {
+      "handler": "set:4:23",
+      "deferrable": true,
+      "safety": { "choices": { "value": ["sweep", "mop"] } }
+    }
+  },
+  "cycles": { "program_key": "mode", "outcome_key": "status", "energy_key": "energy" },
+  "checks": [{ "id": "mova.broker", "kind": "tcp", "target": "robot:19974" }]
+}
+```
+
+Every field is validated, and unknown fields are an error rather than a silent no-op: a profile
+with a typo is a device that quietly does not work, and the preflight is supposed to catch exactly
+that.
+
+### `capabilities`
+
+The same vocabulary the rest of the project uses (`DeviceCapability`). A profile cannot invent a
+capability, because a capability nobody implements is an entity that does nothing.
+
+### `state_map`
+
+`canonical key → the device's own name for it`. The canonical keys are the ones in
+`CANONICAL_STATE_KEYS` (`power`, `battery`, `status`, `mode`, `energy`, ...). A key that is not
+canonical is rejected: the whole point is that downstream consumers never learn a vendor's
+vocabulary.
+
+### `commands`
+
+`canonical command → what the transport should do`. `handler` is a name the connector knows; a
+profile never contains code. Three flags matter:
+
+- **`exempt`** — this command is never held by quiet hours or an inhibit flag. Stop, pause and dock
+  belong here: a safety mechanism that can prevent a stop is not a safety mechanism.
+- **`deferrable`** — the command may be scheduled for later (`defer_until` on
+  `POST /api/ha/devices/{id}/command`).
+- **`safety`** — a declarative rule (`core/safety.py`): allowed keys, required keys, ranges,
+  choices, forbidden values, maximum depth.
+
+The catalog's gate is one rule per device, so the per-command rules are folded into a single device
+rule by `DeviceProfile.combined_rule()`. The exempt set is the union of every command's `exempt`
+flag plus the built-in `DEFAULT_EXEMPT`.
+
+### `cycles`
+
+Which canonical fields describe a work cycle. Nothing is inferred from field names: a profile that
+does not say `outcome_key` records no history, because guessing which field means "done" is how a
+history fills with noise.
+
+### `checks`
+
+The neutral checks the preflight already knows — `tcp`, `http`, `cert`. A profile cannot introduce
+a new kind, for the same reason it cannot introduce a capability. A `tcp` target is `host:port`; a
+`cert` target is a path.
+
+A `tcp` target names a host that only the deployment knows, so the preflight distinguishes two
+outcomes that look alike: a host that does not resolve is a `skip` (the profile is written for
+somewhere else), a host that resolves and refuses is a `fail` (something is actually wrong). The
+shipped `mova-dreame` profile says `robot:19974` for exactly this reason — it is a placeholder, and
+saying so is more useful than a red light in every installation but one.
+
+## Using one
+
+```sh
+# what is installed
+curl -s -H "X-API-Key: $RIDE_API_KEY" http://ride-the-api.local:8911/api/ha/profiles
+
+# one profile, in full
+curl -s -H "X-API-Key: $RIDE_API_KEY" http://ride-the-api.local:8911/api/ha/profiles/mova-dreame
+
+# check a profile before you install it
+curl -s -X POST -H "X-API-Key: $RIDE_API_KEY" -H "Content-Type: application/json" \
+  -d @my-device.json http://ride-the-api.local:8911/api/ha/profiles/validate
+```
+
+`validate` answers with the parsed profile or with the reason it was rejected, and never writes
+anything. A profile that fails validation is also reported by the preflight, with the file name and
+the reason, because a device that silently does not exist is the failure this whole mechanism is
+meant to prevent.
+
+## Where profiles live
+
+`core/device_profiles/` in a source checkout, and the same path inside the frozen bundle
+(`packaging/rta.spec` ships the directory). `load_profiles()` reads every `*.json` in it; a missing
+directory is not an error, it is simply no profiles.
+
+A profile is loaded by id, so a connector that serves several devices can be told which one to use:
+
+```yaml
+connectors:
+  mova:
+    devices:
+      - device_id: robot-cucina
+        profile_id: mova-dreame
+```
+
+## Adding a device
+
+1. Write the JSON. Start from the closest existing profile.
+2. `POST /api/ha/profiles/validate` until it is accepted.
+3. Drop it in `core/device_profiles/`.
+4. `GET /api/ha/preflight?only=profiles` — it should be counted, and its checks should run.
+5. Point a connector at it with `profile_id`.
+
+If the device's protocol is not one of the shipped connectors, that is the one part that still
+needs code: a connector, registered under its own name. The profile then describes the device, and
+the connector only has to translate.

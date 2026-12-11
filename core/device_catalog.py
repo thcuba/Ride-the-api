@@ -25,14 +25,17 @@ from adapters.base.models import DeviceCapability
 from core.safety import CommandDenied, get_safety_gate
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
+    from datetime import datetime
     from pathlib import Path
+
+    from core.device_profile import DeviceProfile
 
 logger = logging.getLogger(__name__)
 
 # State fields worth persisting between restarts: capabilities and identity, not live values
 # (a value from ten minutes ago is worse than no value at all).
-PERSISTED_FIELDS = ("name", "model", "vendor", "protocol", "capabilities")
+PERSISTED_FIELDS = ("name", "model", "vendor", "protocol", "capabilities", "profile_id")
 
 
 class CommandOutcome(StrEnum):
@@ -80,6 +83,9 @@ class RegisteredDevice:
     available: bool = False
     last_seen: float = 0.0
     command_handler: Callable[[str, Any], Any] | None = None
+    # Il profilo da cui questo dispositivo e' stato dichiarato, se ne ha uno: e' cio' che
+    # permette al preflight di dire "questo dispositivo ha una regola" invece di indovinarlo.
+    profile_id: str = ""
 
     def supports(self, capability: DeviceCapability) -> bool:
         return capability in self.capabilities
@@ -95,6 +101,7 @@ class RegisteredDevice:
             "state": dict(self.state),
             "available": self.available,
             "last_seen": self.last_seen,
+            "profile_id": self.profile_id,
         }
         if include_handler:
             payload["has_command_handler"] = self.command_handler is not None
@@ -174,6 +181,78 @@ class DeviceCatalog:
                 self._persist()
             return removed is not None
 
+    def upsert_from_profile(
+        self,
+        profile: DeviceProfile,
+        command_handler: Callable[[str, Any], Any] | None = None,
+    ) -> RegisteredDevice:
+        """Register a device from its declared profile, and install its safety rule.
+
+        Da qui in poi il dispositivo ha un profilo, una regola e — se dichiara ``cycles`` — uno
+        storico, senza che nessuno abbia scritto una riga di Python per lui. Il handler resta
+        opzionale: un profilo descrive anche un dispositivo che non sappiamo ancora comandare, e
+        in quel caso il catalogo risponde ``no_handler`` invece di fingere.
+        """
+        device = self.upsert(
+            profile.id,
+            name=profile.name or profile.id,
+            model=profile.model,
+            vendor=profile.vendor,
+            protocol=profile.protocol or profile.connector,
+            capabilities=list(profile.capabilities),
+            profile_id=profile.id,
+            command_handler=command_handler,
+        )
+        rule = profile.combined_rule()
+        if rule is not None:
+            get_safety_gate().register(profile.id, rule)
+        return device
+
+    def record_cycle(  # noqa: PLR0913 - a cycle record is naturally wide
+        self,
+        device_id: str,
+        *,
+        started_at: float = 0.0,
+        program: str = "",
+        outcome: str = "",
+        energy: float | None = None,
+        event_kind: str = "cycle_done",
+        **detail: Any,
+    ) -> dict[str, Any]:
+        """Store a finished cycle and emit the event that says it happened.
+
+        Le due cose vanno insieme: chi legge lo storico vuole il dettaglio, chi aspetta un
+        evento vuole sapere *adesso*. Emettere l'evento qui significa che ogni connettore che
+        registra un ciclo lo ottiene senza doversene ricordare.
+        """
+        from core.cycle_history import CycleRecord, get_cycle_store  # noqa: PLC0415
+
+        record = CycleRecord(
+            device_id=device_id,
+            started_at=started_at,
+            program=program,
+            outcome=outcome,
+            energy=energy,
+            detail=dict(detail),
+        )
+        get_cycle_store().record(record)
+        self.emit_event(
+            device_id,
+            event_kind,
+            program=program,
+            outcome=outcome,
+            energy=energy,
+            duration=record.duration,
+            **detail,
+        )
+        return record.to_dict()
+
+    def cycles(self, device_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        """The stored history, newest last. Empty when nothing declared a cycle store."""
+        from core.cycle_history import get_cycle_store  # noqa: PLC0415
+
+        return get_cycle_store().cycles(device_id, limit=limit)
+
     # ── read ─────────────────────────────────────────────────────────────────────────────
 
     def get(self, device_id: str) -> RegisteredDevice | None:
@@ -188,7 +267,12 @@ class DeviceCatalog:
         return [device.to_dict(include_handler=True) for device in self.all()]
 
     def command(
-        self, device_id: str, command: str, value: Any = None
+        self,
+        device_id: str,
+        command: str,
+        value: Any = None,
+        *,
+        defer_until: datetime | None = None,
     ) -> tuple[CommandOutcome, str]:
         """Send a command through whatever handler the device's connector installed.
 
@@ -198,6 +282,11 @@ class DeviceCatalog:
         Prima di arrivare al handler il comando passa dal gate dichiarativo
         (``core/safety.py``): un dispositivo senza regola passa invariato, uno con una
         regola vede solo i valori che qualcuno ha dichiarato validi per quel modello.
+
+        ``defer_until`` e' il momento in cui il comando verra' davvero eseguito: la finestra
+        di silenzio e l'inibizione vengono giudicate *allora*, non adesso, altrimenti un
+        comando programmato per le 07:00 verrebbe accettato alle 23:00 e partirebbe comunque
+        nel cuore della notte. Un comando esente (stop, pause) non viene mai rimandato.
         """
         device = self.get(device_id)
         if device is None:
@@ -205,7 +294,9 @@ class DeviceCatalog:
         if device.command_handler is None:
             return CommandOutcome.NO_HANDLER, "device has no command handler"
         try:
-            value = _gate_value(device_id, command, value)
+            value = _gate_value(
+                device_id, command, value, now=defer_until, state=device.state or None
+            )
         except CommandDenied as exc:
             logger.warning("Device catalog: command %r on %s denied: %s", command, device_id, exc)
             # ``reason`` e' il testo che *noi* abbiamo scritto nella regola; ``str(exc)``
@@ -299,7 +390,14 @@ class DeviceCatalog:
                 )
 
 
-def _gate_value(device_id: str, command: str, value: Any) -> Any:  # noqa: ANN401
+def _gate_value(
+    device_id: str,
+    command: str,
+    value: Any,  # noqa: ANN401
+    *,
+    now: datetime | None = None,
+    state: Mapping[str, Any] | None = None,
+) -> Any:  # noqa: ANN401
     """Pass a command's value through the device's declared rule, if it has one.
 
     A scalar value is wrapped so the gate sees the same shape whether the command
@@ -310,7 +408,7 @@ def _gate_value(device_id: str, command: str, value: Any) -> Any:  # noqa: ANN40
     if rule is None:
         return value
     params = value if isinstance(value, dict) else {"value": value}
-    canonical = get_safety_gate().check(device_id, params, command=command)
+    canonical = get_safety_gate().check(device_id, params, command=command, now=now, state=state)
     if isinstance(value, dict):
         return canonical
     return canonical.get("value")

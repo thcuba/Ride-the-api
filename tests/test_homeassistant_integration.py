@@ -68,6 +68,7 @@ def test_every_platform_named_in_the_setup_exists() -> None:
         "fan",
         "light",
         "switch",
+        "event",
     ):
         assert f"Platform.{platform.upper()}" in source
         assert (INTEGRATION / f"{platform}.py").is_file()
@@ -84,6 +85,17 @@ def test_the_platforms_are_the_ones_the_hub_can_describe() -> None:
         if platform in {"media_player", "lock", "camera"}:
             continue  # il hub li descrive, l'integrazione non li implementa ancora
         assert f"Platform.{platform.upper()}" in source
+
+
+def test_the_event_platform_declares_the_type_the_hub_emits() -> None:
+    """Un'entita' ``event`` con un tipo che il hub non emette non scatterebbe mai.
+
+    Il tipo vive in due posti — ``core/entity_model.py`` lo dichiara, il catalogo lo emette — e
+    l'integrazione deve aspettarsi lo stesso, altrimenti il ciclo finito resta invisibile.
+    """
+    source = (INTEGRATION / "event.py").read_text()
+    assert "cycle_done" in source
+    assert "event_types" in source
 
 
 def test_the_send_command_service_is_registered() -> None:

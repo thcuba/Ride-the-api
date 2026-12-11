@@ -73,6 +73,10 @@ class RideTheApiCoordinator(DataUpdateCoordinator[dict[str, RideTheApiDevice]]):
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
         self.client = client
+        # Gli eventi non sono stato: non stanno nel dizionario dei dispositivi, altrimenti ogni
+        # polling sembrerebbe un cambio di dispositivo. Li tiene il coordinatore, e le entita'
+        # ``event`` leggono da qui.
+        self.events: list[dict[str, Any]] = []
 
     async def _async_update_data(self) -> dict[str, RideTheApiDevice]:
         try:
@@ -98,8 +102,29 @@ class RideTheApiCoordinator(DataUpdateCoordinator[dict[str, RideTheApiDevice]]):
             )
             if device.device_id
         }
+        await self._async_refresh_events()
         _LOGGER.debug("Catalogo: %d dispositivi", len(parsed))
         return parsed
+
+    async def _async_refresh_events(self) -> None:
+        """Un hub che non sa emettere eventi non deve rompere il polling dei dispositivi."""
+        try:
+            payload = await self.client.async_get_events()
+        except RideApiError as exc:
+            _LOGGER.debug("Eventi non disponibili: %s", exc)
+            return
+        events = payload.get("events") if isinstance(payload, dict) else None
+        self.events = (
+            [item for item in events if isinstance(item, dict)] if isinstance(events, list) else []
+        )
+
+    def events_for(self, device_id: str, kinds: tuple[str, ...]) -> list[dict[str, Any]]:
+        """Gli eventi di un dispositivo, del tipo che l'entita' dichiara."""
+        return [
+            event
+            for event in self.events
+            if event.get("device_id") == device_id and str(event.get("kind") or "") in kinds
+        ]
 
     async def async_send_command(
         self, device_id: str, command: str, params: dict[str, Any] | None = None

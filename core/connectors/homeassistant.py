@@ -23,6 +23,7 @@ from adapters.base.models import DeviceCapability
 from core.connectors.base import ConnectorBase, ConnectorKind
 from core.connectors.registry import register_connector
 from core.device_catalog import CommandOutcome, get_catalog
+from core.safety import SafetyRule, get_safety_gate
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -63,6 +64,8 @@ class HomeAssistantImportSpec:
     token: str
     devices: list[HomeAssistantDeviceSpec] = field(default_factory=list)
     timeout: float = 10.0
+    quiet_hours: str | None = None
+    inhibit_topic: str | None = None
 
 
 class HomeAssistantConnector(ConnectorBase):
@@ -95,6 +98,7 @@ class HomeAssistantConnector(ConnectorBase):
 
     def _register_all(self) -> None:
         catalog = get_catalog()
+        rule = self._safety_rule()
         for device in self._spec.devices:
             catalog.upsert(
                 device.device_id,
@@ -107,7 +111,24 @@ class HomeAssistantConnector(ConnectorBase):
                     _id, command, value
                 ),
             )
+            if rule is not None:
+                get_safety_gate().register(device.device_id, rule)
             self._record(device.device_id)
+
+    def _safety_rule(self) -> SafetyRule | None:
+        """The one rule every imported device shares, or nothing when none was configured.
+
+        A rule with neither a window nor an inhibit topic would never refuse anything, so it is
+        not registered at all: an empty guard is worse than no guard, because the preflight would
+        then report a device as protected when it is not.
+        """
+        if not self._spec.quiet_hours and not self._spec.inhibit_topic:
+            return None
+        return SafetyRule(
+            name="homeassistant-quiet-hours",
+            quiet_hours=self._spec.quiet_hours,
+            inhibit_key=self._spec.inhibit_topic,
+        )
 
     # ── state ────────────────────────────────────────────────────────────────────────────
 
@@ -226,6 +247,8 @@ def specs_from_config(entries: Iterable[dict[str, Any]]) -> list[HomeAssistantIm
                 base_url=str(entry["base_url"]),
                 token=str(entry.get("token") or ""),
                 devices=devices,
+                quiet_hours=entry.get("quiet_hours") or None,
+                inhibit_topic=entry.get("inhibit_topic") or None,
             )
         )
     return result

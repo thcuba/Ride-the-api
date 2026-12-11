@@ -171,10 +171,17 @@ advertises — never from its brand. That single descriptor list feeds all three
 Assistant: the HACS integration, the MQTT discovery publisher (`core/mqtt_discovery.py`), and the
 HAOS add-on in `deploy/haos/`. A new device class is a new adapter, not a change in three consumers.
 
-Devices that expect to be called instead of hosted — Midea on the LAN, or an appliance an existing
-Home Assistant integration already speaks — go through **connectors**: see
-[`docs/connectors.md`](docs/connectors.md). Adding a family of devices does not mean editing the
-core, and secrets stay in the environment as `${ENV_VAR}` references, never in this repository.
+Devices that expect to be called instead of hosted — Midea on the LAN, a MOVA/Dreame robot on its
+own MQTT broker, or an appliance an existing Home Assistant integration already speaks — go through
+**connectors**: see [`docs/connectors.md`](docs/connectors.md). Adding a family of devices does not
+mean editing the core, and secrets stay in the environment as `${ENV_VAR}` references, never in this
+repository.
+
+What one *specific* device is — its capabilities, its vocabulary, its commands, what a finished work
+cycle looks like — is a JSON file, not code: see
+[`docs/device-profiles.md`](docs/device-profiles.md). A profile is validated before it is installed
+and its declared checks run in the preflight (`GET /api/ha/preflight`), so a device that is
+misconfigured says so instead of going quiet.
 
 ## Third-Party Libraries
 

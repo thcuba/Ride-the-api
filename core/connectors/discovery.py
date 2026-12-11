@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 KNOWN_PORTS: dict[int, str] = {
     6445: "midea",
     56800: "haier",
+    19974: "mova",
+    19973: "dreame",
 }
 
 MAX_HOSTS = 1024

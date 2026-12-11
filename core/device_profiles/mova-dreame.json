@@ -1,0 +1,65 @@
+{
+  "id": "mova-dreame",
+  "name": "MOVA / Dreame robot vacuum",
+  "vendor": "MOVA",
+  "model": "generic",
+  "connector": "mova",
+  "protocol": "mova-mqtt",
+  "capabilities": [
+    "vacuum",
+    "mop",
+    "dock_control",
+    "battery_monitoring",
+    "cleaning_control",
+    "cycle_history"
+  ],
+  "state_map": {
+    "power": "state",
+    "battery": "battery_level",
+    "status": "status",
+    "mode": "cleaning_mode",
+    "fan_speed": "suction_level",
+    "energy": "cleaned_area"
+  },
+  "commands": {
+    "start": { "handler": "start", "exempt": true },
+    "stop": { "handler": "stop", "exempt": true },
+    "pause": { "handler": "pause", "exempt": true },
+    "dock": { "handler": "charge", "exempt": true },
+    "locate": { "handler": "locate", "exempt": true },
+    "play_sound": { "handler": "play_sound", "exempt": true },
+    "clear_warning": { "handler": "clear_warning", "exempt": true },
+    "start_washing": { "handler": "start_washing", "deferrable": true },
+    "start_auto_empty": { "handler": "start_auto_empty", "deferrable": true },
+    "set_mode": {
+      "handler": "set:4:23",
+      "deferrable": true,
+      "safety": {
+        "name": "mova-cleaning-mode",
+        "choices": { "value": ["sweep", "mop", "sweep_and_mop"] }
+      }
+    },
+    "set_fan_speed": {
+      "handler": "set:4:4",
+      "deferrable": true,
+      "safety": {
+        "name": "mova-suction-level",
+        "ranges": { "value": [0, 3] }
+      }
+    }
+  },
+  "cycles": {
+    "program_key": "mode",
+    "outcome_key": "status",
+    "energy_key": "energy",
+    "event_kind": "cycle_done"
+  },
+  "checks": [
+    {
+      "id": "mova.broker",
+      "kind": "tcp",
+      "target": "robot:19974",
+      "message": "the robot's own MQTT broker must answer on its TLS port"
+    }
+  ]
+}

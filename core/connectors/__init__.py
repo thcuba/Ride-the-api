@@ -44,6 +44,7 @@ def _load_builtin() -> None:
     """Import the connectors that ship with the project so they register themselves."""
     from core.connectors import homeassistant as _homeassistant  # noqa: F401, PLC0415
     from core.connectors import midea as _midea  # noqa: F401, PLC0415
+    from core.connectors import mova as _mova  # noqa: F401, PLC0415
 
 
 def _section(config: ConnectorsConfig, name: str) -> Any:
