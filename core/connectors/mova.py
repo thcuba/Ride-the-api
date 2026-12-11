@@ -162,7 +162,7 @@ class MovaConnector(ConnectorBase):
         self._connected = threading.Event()
         self._cycle_started_at: float | None = None
         self._cycle_program = ""
-        self._last_poll = 0.0
+        self._last_poll: float | None = None
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────
 
@@ -499,7 +499,9 @@ class MovaConnector(ConnectorBase):
         if not self._connected.is_set():
             return
         now = time.monotonic()
-        if now - self._last_poll < max(1, self._spec.poll_interval):
+        # ``None`` means "never polled": the first refresh must not be suppressed by an interval
+        # measured against a clock whose origin is arbitrary (monotonic() is uptime on Linux).
+        if self._last_poll is not None and now - self._last_poll < max(1, self._spec.poll_interval):
             return
         self._last_poll = now
         self._request_properties()

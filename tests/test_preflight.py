@@ -8,6 +8,7 @@ peggio di nessun preflight, perche' autorizza a non guardare.
 from __future__ import annotations
 
 import json
+import os
 import socket
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -242,7 +243,9 @@ def _make_cert(tmp_path: Path, *, days: int) -> tuple[Path, Path]:
 def test_a_valid_pair_passes_every_check(tmp_path: Path) -> None:
     cert_path, key_path = _make_cert(tmp_path, days=365)
     results = preflight._certificate_pair("tls", cert_path, key_path)
-    assert [r.outcome for r in results] == ["pass", "pass", "skip"]
+    # The permissions check is a skip on Windows (no POSIX mode bits) and a pass elsewhere.
+    expected = "skip" if os.name == "nt" else "pass"
+    assert [r.outcome for r in results] == ["pass", "pass", expected]
 
 
 def test_an_expired_certificate_is_a_failure(tmp_path: Path) -> None:
