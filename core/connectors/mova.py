@@ -526,7 +526,7 @@ def _result_code(reply: dict[str, Any] | None) -> int | None:
     if isinstance(result, list):
         for item in result:
             if isinstance(item, dict) and isinstance(item.get("code"), int):
-                return item["code"]
+                return int(item["code"])
     return None
 
 

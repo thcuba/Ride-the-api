@@ -190,7 +190,7 @@ class CycleStore:
                         program=str(entry.get("program") or ""),
                         outcome=str(entry.get("outcome") or ""),
                         energy=_as_float(entry.get("energy")),
-                        detail=entry.get("detail") if isinstance(entry.get("detail"), dict) else {},
+                        detail=_as_detail(entry.get("detail")),
                     )
                 )
             except (TypeError, ValueError):
@@ -205,6 +205,10 @@ def _as_float(value: Any) -> float | None:  # noqa: ANN401 - whatever the file h
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _as_detail(value: Any) -> dict[str, Any]:  # noqa: ANN401 - whatever the file held
+    return dict(value) if isinstance(value, dict) else {}
 
 
 _store: CycleStore | None = None

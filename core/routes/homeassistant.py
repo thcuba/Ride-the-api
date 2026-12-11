@@ -195,7 +195,7 @@ async def run_preflight(only: str | None = None) -> JSONResponse:
             catalog=_catalog(),
             connectors=getattr(server, "connectors", []),
             ha_config=config.homeassistant,
-            cloud_config=config.cloudapi,
+            cloud_config=config.cloud_api,
             cert_manager=getattr(server, "cert_manager", None),
             only=selected,
         )
