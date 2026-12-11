@@ -130,8 +130,10 @@ async def mqtt_discovery_publish() -> JSONResponse:
             sent += publisher.publish_device(device, entities_for_catalog_device(device))
     except Exception as exc:  # noqa: BLE001 - un broker giu' non e' un crash del hub
         logger.warning("MQTT discovery: pubblicazione fallita: %s", exc)
+        # Il messaggio dell'eccezione (che puo' contenere host, porta o credenziali del broker)
+        # e' gia' nel log: al chiamante una categoria, non il testo grezzo.
         return JSONResponse(
-            {"success": False, "error": str(exc), "published": sent},
+            {"success": False, "error": "MQTT discovery publish failed", "published": sent},
             status_code=502,
         )
     finally:
