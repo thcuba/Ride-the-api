@@ -361,3 +361,17 @@ def test_a_slow_command_does_not_freeze_the_whole_api() -> None:
     elapsed, responses = asyncio.run(scenario())
     assert [response.json()["code"] for response in responses] == [0, 0]
     assert elapsed < 0.75, f"i comandi sono andati in serie ({elapsed:.2f}s)"
+
+
+def test_a_timed_out_command_does_not_echo_the_exception_text() -> None:
+    """Il device non deve ricevere il testo dell'eccezione (host, porta, dettagli interni)."""
+
+    class _LeakyRelay(FakeRelay):
+        def call(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise TimeoutError("broker 192.168.178.200:19973 closed while waiting")
+
+    body = {"id": 9, "data": {"id": 9, "method": "action", "params": {}}}
+    answer = _client(_LeakyRelay()).post("/dreame-iot-com-192/device/sendCommand", json=body).json()
+    assert answer["code"] == -1
+    assert answer["msg"] == "command timed out"
+    assert "192.168.178.200" not in json.dumps(answer)

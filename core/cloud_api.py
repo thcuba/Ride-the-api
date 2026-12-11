@@ -492,7 +492,8 @@ class CloudApiRoutes:
             result = await asyncio.to_thread(self.relay.call, method, params, request_id)
         except TimeoutError as exc:
             logger.warning("Vendor cloud API: command %s failed: %s", method, exc)
-            return JSONResponse(_fail(str(exc)))
+            # Il messaggio dell'eccezione resta nel log; al dispositivo basta la categoria.
+            return JSONResponse(_fail("command timed out"))
         if method == "get_properties":
             requested = params if isinstance(params, list) else []
             answered = result if isinstance(result, list) else []

@@ -105,7 +105,31 @@ def test_a_failing_handler_does_not_crash_the_caller() -> None:
     get_catalog().upsert("d1", command_handler=handler)
     outcome, message = get_catalog().command("d1", "start")
     assert outcome is CommandOutcome.ERROR
-    assert "busy" in message
+    assert message == "command failed", "il testo dell'eccezione non va al consumatore"
+
+
+def test_a_failing_handler_does_not_leak_its_exception_text_to_the_api() -> None:
+    """Un'eccezione imprevista puo' portare path o credenziali: al chiamante solo la categoria."""
+
+    def handler(_command: str, _value: Any) -> bool:
+        raise RuntimeError("sqlite3.OperationalError: unable to open /var/lib/ride-the-api/x.db")
+
+    get_catalog().upsert("d1", command_handler=handler)
+    body = _client().post("/api/ha/devices/d1/command", json={"command": "start"}).json()
+    assert body["outcome"] == "error"
+    assert body["message"] == "command failed"
+    assert "/var/lib" not in json.dumps(body)
+
+
+def test_a_timed_out_handler_does_not_echo_the_exception_text() -> None:
+    def handler(_command: str, _value: Any) -> bool:
+        raise TimeoutError("device 192.168.178.77 did not answer within 5s")
+
+    get_catalog().upsert("d1", command_handler=handler)
+    outcome, message = get_catalog().command("d1", "start")
+    assert outcome is CommandOutcome.TIMEOUT
+    assert message == "timeout"
+    assert "192.168.178.77" not in message
 
 
 # ── the API a consumer reads ─────────────────────────────────────────────────────────────
@@ -406,3 +430,42 @@ def test_publishing_without_a_broker_is_refused_not_invented() -> None:
     response = _client().post("/api/ha/mqtt/discovery/publish")
     assert response.status_code == 409
     assert response.json()["success"] is False
+
+
+def test_a_failing_mqtt_publish_does_not_echo_the_broker_exception(monkeypatch) -> None:
+    """Un broker irraggiungibile non deve raccontare al chiamante host o credenziali."""
+    import core.server as server_mod  # noqa: PLC0415 - monkeypatch dell'attributo del modulo
+    from core import mqtt_discovery  # noqa: PLC0415
+
+    class _Section:
+        host = "192.168.178.200"
+        port = 1883
+        username = "hub"
+        password = "secret"
+        discovery_prefix = "homeassistant"
+        node_id = "ride"
+
+    class _Config:
+        homeassistant = _Section()
+
+    class _FailingPublisher:
+        def __init__(self, _settings: Any) -> None:
+            pass
+
+        def publish_device(self, *_args: Any, **_kwargs: Any) -> int:
+            raise ConnectionRefusedError("broker 192.168.178.200:1883 refused (password secret)")
+
+        def close(self) -> None:
+            pass
+
+    get_catalog().upsert("robot1", name="Robot", protocol="mqtt-json", capabilities=["vacuum"])
+    monkeypatch.setattr(server_mod, "config", _Config(), raising=False)
+    monkeypatch.setattr(mqtt_discovery, "MqttDiscoveryPublisher", _FailingPublisher)
+
+    response = _client().post("/api/ha/mqtt/discovery/publish")
+    assert response.status_code == 502
+    body = response.json()
+    assert body["success"] is False
+    assert body["error"] == "MQTT discovery publish failed"
+    assert "secret" not in json.dumps(body)
+    assert "192.168.178.200" not in json.dumps(body)

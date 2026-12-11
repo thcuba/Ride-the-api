@@ -208,17 +208,24 @@ class DeviceCatalog:
             value = _gate_value(device_id, command, value)
         except CommandDenied as exc:
             logger.warning("Device catalog: command %r on %s denied: %s", command, device_id, exc)
-            return CommandOutcome.REFUSED, str(exc)
+            # ``reason`` e' il testo che *noi* abbiamo scritto nella regola; ``str(exc)``
+            # includerebbe anche il prefisso della regola ed e' comunque una stringa
+            # derivata dall'eccezione: al consumatore va il motivo dichiarato, non l'oggetto.
+            return CommandOutcome.REFUSED, exc.reason
         try:
             raw = device.command_handler(command, value)
         except TimeoutError as exc:
             logger.warning(
                 "Device catalog: command %r on %s timed out: %s", command, device_id, exc
             )
-            return CommandOutcome.TIMEOUT, str(exc) or "timeout"
+            # Il testo dell'eccezione resta nel log: al consumatore serve la categoria,
+            # non i dettagli interni di chi ha smesso di rispondere.
+            return CommandOutcome.TIMEOUT, "timeout"
         except Exception as exc:  # noqa: BLE001 - a handler must not take the API down
             logger.warning("Device catalog: command %r on %s failed: %s", command, device_id, exc)
-            return CommandOutcome.ERROR, str(exc)
+            # Un messaggio d'eccezione imprevista puo' portare path, host o credenziali
+            # di un URL: il dettaglio va nel log, altrimenti finisce nel payload API.
+            return CommandOutcome.ERROR, "command failed"
         return _normalise_outcome(raw)
 
     # ── events ───────────────────────────────────────────────────────────────────────────
