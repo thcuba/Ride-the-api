@@ -73,7 +73,7 @@ _SINGLE_PLATFORM_CAPABILITIES: dict[DeviceCapability, str] = {
 }
 
 # Capabilities that become a read-only sensor, with its HA device_class and unit.
-_SENSOR_CAPABILITIES: dict[DeviceCapability, tuple[str, str | None, str]] = {
+_SENSOR_CAPABILITIES: dict[DeviceCapability, tuple[str, str | None, str | None]] = {
     # Ogni voce e' (suffisso, device_class, unita').
     DeviceCapability.BATTERY: ("battery", "battery", "%"),
     DeviceCapability.POWER_MONITORING: ("power", "power", "W"),

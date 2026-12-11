@@ -13,17 +13,22 @@ if TYPE_CHECKING:
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from scapy.layers.inet import IP, TCP
-from scapy.packet import Raw
-from scapy.utils import PcapWriter
 
-import core.server as server_mod
-from core.database.manager import DatabaseManager
-from core.models.device import DeviceRegistry
-from core.pattern_db.schemas import CaptureDB
-from core.sniffer.har_parser import parse_har_data
-from core.sniffer.pcap_parser import parse_pcap_data
-from core.sniffer.service import SnifferService, detect_capture_format
+# scapy is a base dependency, but a checkout without it must not break collection of the whole
+# suite: core/sniffer/pcap_parser.py already treats it as optional.
+pytest.importorskip("scapy")
+
+from scapy.layers.inet import IP, TCP  # noqa: E402
+from scapy.packet import Raw  # noqa: E402
+from scapy.utils import PcapWriter  # noqa: E402
+
+import core.server as server_mod  # noqa: E402
+from core.database.manager import DatabaseManager  # noqa: E402
+from core.models.device import DeviceRegistry  # noqa: E402
+from core.pattern_db.schemas import CaptureDB  # noqa: E402
+from core.sniffer.har_parser import parse_har_data  # noqa: E402
+from core.sniffer.pcap_parser import parse_pcap_data  # noqa: E402
+from core.sniffer.service import SnifferService, detect_capture_format  # noqa: E402
 
 EXPECTED_PAIRS_COUNT = 2
 STATUS_CREATED = 201

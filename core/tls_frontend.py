@@ -43,6 +43,7 @@ import logging
 import ssl
 import stat
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -172,7 +173,7 @@ class TLSFrontend:
                 continue
             try:
                 server = await asyncio.start_server(
-                    lambda r, w, lst=listener: self._handle(lst, r, w),
+                    partial(self._handle, listener),
                     host=listener.listen_host,
                     port=listener.listen_port,
                     ssl=ctx,

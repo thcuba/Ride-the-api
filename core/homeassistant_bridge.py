@@ -331,7 +331,8 @@ class HomeAssistantBridge:
 
     def absorb_device_payload(self, payload: dict[str, Any]) -> bool:
         """Fold a device message into the state we show. Returns True when something changed."""
-        inner = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        data = payload.get("data")
+        inner: dict[str, Any] = data if isinstance(data, dict) else payload
 
         result = inner.get("result")
         if isinstance(result, list):
@@ -371,7 +372,7 @@ class HomeAssistantBridge:
         self.state[name] = value
         if name == "vacuum_state":
             self.state["state"] = _ha_vacuum_state(value)
-        return previous != value
+        return bool(previous != value)
 
     def publish_state(self) -> None:
         self._publish_to_catalog()

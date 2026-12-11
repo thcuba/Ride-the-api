@@ -217,6 +217,15 @@ disallow_untyped_defs = true
 strict_optional = true
 ignore_missing_imports = true
 
+# `openai` imports `openai._extras.numpy_proxy`, which imports `numpy`. numpy 2.5's stubs use
+# PEP 695 `type X = ...` statements, which mypy cannot parse at python_version = "3.11" — it
+# aborts with "errors prevented further checking" before looking at a single line of our code.
+# Skipping the *body* of those two modules keeps the import resolvable without dragging numpy's
+# stubs in. A `[mypy-numpy.*]` override does not work: the pattern does not cover `numpy` itself.
+[[tool.mypy.overrides]]
+module = ["openai._extras.numpy_proxy", "openai._extras.pandas_proxy"]
+follow_imports = "skip"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

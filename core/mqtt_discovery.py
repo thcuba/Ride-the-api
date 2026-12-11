@@ -134,7 +134,7 @@ class MqttDiscoveryPublisher:
     config: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     _client: Any = None
 
-    def _ensure_client(self):
+    def _ensure_client(self) -> Any:  # noqa: ANN401 - paho's Client, imported lazily
         if self._client is not None:
             return self._client
         try:

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -102,5 +102,7 @@ def build_from(sections: dict[str, Any]) -> list[Connector]:
         if isinstance(produced, (list, tuple)):  # noqa: UP038
             built.extend(produced)
         else:
-            built.append(produced)
+            # A factory may return a single Connector; the union above cannot be narrowed by
+            # isinstance because Connector is a Protocol, so the cast is the honest statement.
+            built.append(cast("Connector", produced))
     return built
