@@ -18,14 +18,14 @@
 
 ---
 
-## Prebuilt binaries (all platforms)
+## Prebuilt binaries (Linux and macOS)
 
 > **New to the project?** The [Quick Start](quickstart.md) is the recommended
 > starting point — it covers the one-command install from source (section A1).
 > This section describes the prebuilt-binary route in detail.
 
-Each GitHub **release ships prebuilt bundles** for Linux (x64/arm64), macOS
-(arm64) and Windows (x64) — produced by `.github/workflows/build-platforms.yml`
+Each GitHub **release ships prebuilt bundles** for Linux (x64/arm64) and macOS
+(arm64) — produced by `.github/workflows/build-platforms.yml`
 and attached to the release under stable names:
 
 | Asset | Platform |
@@ -33,9 +33,8 @@ and attached to the release under stable names:
 | `ride-the-api-linux-x64.tar.gz` | Linux x86_64 |
 | `ride-the-api-linux-arm64.tar.gz` | Linux arm64 — **a proxy host 64-bit** |
 | `ride-the-api-macos-arm64.tar.gz` | macOS arm64 (Apple Silicon) |
-| `ride-the-api-windows-x64-setup.exe` | Windows x64 (Inno Setup installer) |
 
-Use the **one-shot installer scripts** to fetch and install the **latest**
+Use the **one-shot installer script** to fetch and install the **latest**
 release. Rerunning the same script upgrades to a newer release **in place,
 preserving `config/`, `data/`, `certs/` and `logs/`**.
 
@@ -178,15 +177,6 @@ removed, 443 and DNS stopped binding while the higher interception ports stayed 
 brought back `bound: [443, 8883, 5684, 8443]` and DNS over both UDP and TCP. Moving such a host to a
 system unit is what would allow dropping the `setcap`.
 
-### Windows — `deploy/install.ps1`
-
-```powershell
-# In PowerShell
-Invoke-WebRequest https://raw.githubusercontent.com/thcuba/Ride-the-api/main/deploy/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1          # latest, GUI installer
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Silent  # silent install
-```
-
 ### Installing from source (alternative)
 
 If you prefer to build from source instead of using a prebuilt bundle, see the
@@ -214,7 +204,6 @@ cd Ride-the-api
 # Create and activate a virtual environment
 python3 -m venv .venv
 source .venv/bin/activate  # Linux/macOS
-# .venv\Scripts\activate   # Windows
 
 # Install the package in editable mode
 pip install -e .

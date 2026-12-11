@@ -514,7 +514,7 @@ Device database engine lifecycles, connection pooling, and disk cleanup are dele
 `DeviceDatabasePool` (`core/database/`):
 - **Lazy Engine Creation**: per-device async SQLAlchemy engines are instantiated and cached on demand.
 - **Connection Isolation**: manages SQLite WAL mode, pool timeouts, and session factories per device.
-- **Safe Unlinking**: on device deletion, unlinks the SQLite database and handles any OS errors (e.g. Windows file locking) while cleaning up `-wal` and `-shm` sidecar files.
+- **Safe Unlinking**: on device deletion, unlinks the SQLite database and handles any OS errors while cleaning up `-wal` and `-shm` sidecar files.
 
 ---
 

@@ -52,7 +52,7 @@ case "${OS}" in
     platform="macos"
     ;;
   *)
-    echo "Unsupported OS: ${OS} (use install.ps1 on Windows / different shell)." >&2
+    echo "Unsupported OS: ${OS} (only Linux and macOS are supported)." >&2
     exit 2
     ;;
 esac

@@ -4,8 +4,8 @@ Atomic, crash-safe file I/O helpers.
 Guarantees that data on disk is never left in a half-written state:
 
 - ``write_text`` / ``write_json`` write to a temp file in the same directory,
-  fsync it, then ``os.replace`` over the destination (atomic on POSIX and
-  Windows). Readers either see the old complete file or the new complete file.
+  fsync it, then ``os.replace`` over the destination (atomic on POSIX).
+  Readers either see the old complete file or the new complete file.
 - ``append_atomic`` / ``append_jsonl`` appends with a flush+fsync so an audit /
   capture log survives abrupt termination without losing the last record.
 - Async variants ``append_atomic_async`` / ``append_jsonl_async`` offload I/O
@@ -20,7 +20,6 @@ import json
 import os
 import re
 import tempfile
-import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -67,18 +66,8 @@ def _validate_destination(path: Path) -> Path:
 
 
 def _replace_atomic(src: Path, dest: Path) -> None:
-    """Replace dest with src, retrying transient sharing violations on Windows."""
-    max_retries = 10
-    for attempt in range(max_retries):
-        try:
-            src.replace(dest)
-        except PermissionError:
-            if os.name == "nt" and attempt < max_retries - 1:
-                time.sleep(0.05 * (attempt + 1))
-            else:
-                raise
-        else:
-            return
+    """Replace dest with src."""
+    src.replace(dest)
 
 
 def write_text(path: Path | str, data: str, encoding: str = "utf-8") -> None:

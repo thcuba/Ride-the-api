@@ -1,12 +1,11 @@
 """
-PyInstaller spec for ride-the-api as a native server (cross-platform).
+PyInstaller spec for ride-the-api as a native server (Linux / macOS).
 
-Strategy onedir (more reliable than onefile for data files and for the NSSM
-service): produces dist/ride-the-api/ containing the `ride-the-api` binary
-(`.exe` on Windows), the Python runtime and data files. The entry point is
-gui_main.py: on Windows it opens a small tkinter control panel (headless with
-`--service` for NSSM), on Linux/macOS the same binary falls back to headless.
-Inno Setup then wraps the onedir into a Windows installer.
+Strategy onedir (more reliable than onefile for data files and for systemd):
+produces dist/ride-the-api/ containing the `ride-the-api` binary, the Python
+runtime and data files. The entry point is gui_main.py, which runs headless by
+default (`--service` for systemd) and opens a small tkinter control panel with
+`--gui`.
 
 Note: onnxruntime / numpy are dead scaffolding (never imported) and are
 excluded to keep the bundle small and the build fast.
@@ -117,7 +116,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(REPO_ROOT / "assets/icon.ico"),
+    icon=str(REPO_ROOT / "assets/icon.png"),
 )
 
 coll = COLLECT(

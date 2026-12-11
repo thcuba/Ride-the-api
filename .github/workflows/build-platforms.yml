@@ -13,7 +13,7 @@
 #   1. `build` (matrix)  - compile + package each platform, upload artifact.
 #   2. `release`         - single job AFTER all builds; attaches every asset to
 #      the release that triggered the run. (Doing the attach inside the matrix
-#      would race: 4 parallel jobs uploading to the same release.)
+#      would race: 3 parallel jobs uploading to the same release.)
 
 name: Build & Release (multi-platform)
 
@@ -52,9 +52,6 @@ jobs:
           - name: linux-arm64
             os: ubuntu-24.04-arm
             asset: ride-the-api-linux-arm64.tar.gz
-          - name: windows-x64
-            os: windows-latest
-            asset: ride-the-api-windows-x64-setup.exe
           - name: macos-arm64
             os: macos-14
             asset: ride-the-api-macos-arm64.tar.gz
@@ -95,20 +92,14 @@ jobs:
           version="${{ github.event.release.tag_name }}"
           [ -n "${version}" ] || version="$(git describe --tags --always)"
           printf '%s\n' "${version}" > VERSION
-          # The installer reads its AppVersion from this snippet. It cannot read a file
-          # itself: FileRead() is not an ISPP function, and passing the raw text makes Inno
-          # evaluate "1.2.16" as an expression ("Integer expression expected"). Quoting it in
-          # a #define is the supported way.
-          printf '#define AppVersion "%s"\n' "${version}" > version.iss
           echo "bundle version: ${version}"
 
-      # ---- Non-Windows: tar.gz of the onedir bundle + default config dir ----
+      # ---- tar.gz of the onedir bundle + default config dir ----
       # The frozen binary reads config/config.yaml from the CWD (config_manager
       # singleton), NOT from _internal/. Ship a ready-to-use layout:
       #   ride-the-api/                 (binary + _internal + bundled cfg)
       #   config/ certs/ data/ logs/    (runtime dirs next to it)
       - name: Package tar.gz (Linux / macOS)
-        if: runner.os != 'Windows'
         shell: bash
         run: |
           mkdir -p dist/out/config dist/out/certs dist/out/data dist/out/logs
@@ -127,43 +118,6 @@ jobs:
           grep -qx './VERSION' "${RUNNER_TEMP}/bundle-list.txt" \
             || { echo "::error::VERSION is missing from ${{ matrix.asset }}"; exit 1; }
           ls -lh "${GITHUB_WORKSPACE}/${{ matrix.asset }}"
-
-      # ---- Windows: build the Inno Setup installer ----
-      - name: Install Inno Setup (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress --force
-          $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-
-      - name: Build installer (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          # choco may report "already installed" without putting iscc.exe on the
-          # live PATH, so locate it explicitly instead of relying on `iscc`.
-          $candidates = @(
-            (Join-Path $env:ProgramFiles (Join-Path "Inno Setup 6" "ISCC.exe")),
-            (Join-Path ${env:ProgramFiles(x86)} (Join-Path "Inno Setup 6" "ISCC.exe")),
-            (Join-Path $env:TEMP "InnoSetup6\ISCC.exe")
-          )
-          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $iscc) {
-            $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
-                    Select-Object -First 1 -ExpandProperty FullName
-          }
-          if (-not $iscc) { throw "ISCC.exe not found (did Inno Setup install?)" }
-          Write-Host "Using ISCC: $iscc"
-          # /Q = quiet (errors only). Do NOT use the MSYS //Qp convention here:
-          # this step runs under pwsh, where `//` is not a path escape and is
-          # rejected by iscc as "Unknown option: //Qp".
-          # The installer reads this file for its AppVersion; keep it next to the payload
-          # so the installer and the installed service agree on the release.
-          Copy-Item VERSION dist\ride-the-api\VERSION -Force
-          if (-not (Test-Path "dist\ride-the-api\VERSION")) { throw "VERSION was not staged" }
-          & $iscc /Q packaging\windows\setup.iss
-          Get-ChildItem dist\installer\ride-the-api-setup.exe
-          Copy-Item dist\installer\ride-the-api-setup.exe "${{ matrix.asset }}"
 
       # The asset must be at a stable, discoverable path for the release job.
       - name: Upload platform artifact
