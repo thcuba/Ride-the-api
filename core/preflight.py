@@ -239,9 +239,7 @@ def check_mqtt(ha_config: Any) -> list[Result]:  # noqa: ANN401 - HomeAssistantC
                 port=port,
             )
         ]
-    return [
-        _fail("mqtt.reachable", f"broker {host}:{port} is not reachable", host=host, port=port)
-    ]
+    return [_fail("mqtt.reachable", f"broker {host}:{port} is not reachable", host=host, port=port)]
 
 
 def check_cloud_api(cloud_config: Any) -> list[Result]:  # noqa: ANN401 - CloudApiConfig
@@ -251,9 +249,7 @@ def check_cloud_api(cloud_config: Any) -> list[Result]:  # noqa: ANN401 - CloudA
 
     results: list[Result] = []
     port = int(getattr(cloud_config, "port", 13267) or 13267)
-    results.append(
-        _pass("cloudapi.config", f"vendor cloud API listens on port {port}", port=port)
-    )
+    results.append(_pass("cloudapi.config", f"vendor cloud API listens on port {port}", port=port))
     cert_file = str(getattr(cloud_config, "cert_file", "") or "")
     key_file = str(getattr(cloud_config, "key_file", "") or "")
     if not cert_file or not key_file:
@@ -413,9 +409,7 @@ def check_safety(gate: Any, catalog: Any) -> list[Result]:  # noqa: ANN401 - duc
     guarded = set(gate.list_devices())
     devices = {device.device_id: device for device in catalog.all()}
     if not guarded:
-        results.append(
-            _warn("safety.none", "no device has a declarative safety rule")
-        )
+        results.append(_warn("safety.none", "no device has a declarative safety rule"))
         return results
 
     results.append(

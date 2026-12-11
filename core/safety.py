@@ -139,9 +139,7 @@ def _check_window(rule: SafetyRule, command: str | None, now: datetime | None) -
         )
 
 
-def _check_inhibit(
-    rule: SafetyRule, command: str | None, state: Mapping[str, Any] | None
-) -> None:
+def _check_inhibit(rule: SafetyRule, command: str | None, state: Mapping[str, Any] | None) -> None:
     if rule.inhibit_key is None or rule.is_exempt(command) or state is None:
         return
     if state.get(rule.inhibit_key):

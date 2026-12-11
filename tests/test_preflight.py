@@ -123,7 +123,11 @@ def test_a_device_with_capabilities_but_no_handler_is_flagged() -> None:
 class _Connector:
     def __init__(self, name: str, running: bool, error: str | None = None) -> None:
         self._report = SimpleNamespace(
-            name=name, kind="native", running=running, devices=["a"], last_error=error,
+            name=name,
+            kind="native",
+            running=running,
+            devices=["a"],
+            last_error=error,
             profile_id="",
         )
 
