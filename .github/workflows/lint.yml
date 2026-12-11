@@ -32,3 +32,6 @@ jobs:
       run: |
         ruff format --check .
         ruff check .
+    - name: Type-check with mypy
+      run: |
+        mypy core adapters

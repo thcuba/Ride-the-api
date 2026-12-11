@@ -131,7 +131,8 @@ class PropertyCache:
         """Take whatever a device message carries: a reply, a change, a props dump."""
         if not isinstance(payload, dict):
             return
-        inner = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        data = payload.get("data")
+        inner: dict[Any, Any] = data if isinstance(data, dict) else payload
         for items in (inner.get("result"), inner.get("params")):
             if isinstance(items, list):
                 for item in items:
@@ -201,7 +202,8 @@ class DeviceRelay:
         if not isinstance(payload, dict):
             return
         request_id = payload.get("id")
-        inner = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        data = payload.get("data")
+        inner: dict[Any, Any] = data if isinstance(data, dict) else payload
         with self._lock:
             waiter = self._pending.get(request_id)
             pending = list(self._pending)
@@ -329,6 +331,8 @@ def _pair(item: Any) -> tuple[int, int] | None:
         siid, piid = item.get("siid"), item.get("piid")
     else:
         siid, piid = (None, None)
+    if siid is None or piid is None:
+        return None
     try:
         return (int(siid), int(piid))
     except (TypeError, ValueError):

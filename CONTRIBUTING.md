@@ -75,12 +75,20 @@ default run is already the light run.
 ```bash
 python -m ruff check .          # linter
 python -m ruff format --check . # formatting
-python -m mypy core             # static types (if configured)
+python -m mypy core adapters    # static types
 ```
 
 The ruff configuration lives in `pyproject.toml` (line-length 100). When a rule
 legitimately does not apply, prefer a targeted `# noqa: <RULE>` on the offending
 line over disabling the rule globally.
+
+mypy runs at `python_version = "3.11"` (the minimum we support). `openai` imports
+`openai._extras.numpy_proxy`, which imports `numpy`; numpy 2.5's stubs use PEP 695
+`type X = ...` statements that mypy cannot parse at 3.11, so `pyproject.toml` skips
+the body of those two modules via `[[tool.mypy.overrides]]`. Without that override
+mypy aborts with *"errors prevented further checking"* before reading any of our
+code. If you add a dependency whose stubs need a newer syntax, add the same kind of
+override rather than raising `python_version`.
 
 ## Code conventions
 
