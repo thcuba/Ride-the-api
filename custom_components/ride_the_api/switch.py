@@ -39,7 +39,11 @@ class RideTheApiSwitch(RideTheApiEntity, SwitchEntity):
             return None
         attributes = self._descriptor.get("state_attributes") or {}
         key = attributes.get("value")
-        value = device.state_value(key) if isinstance(key, str) else device.state_value("on_off")
+        value = device.state_value(key) if isinstance(key, str) else None
+        if value is None:
+            value = device.state_value("power")
+        if value is None:
+            value = device.state_value("on_off")
         return None if value is None else bool(value)
 
     async def async_turn_on(self, **kwargs: Any) -> None:

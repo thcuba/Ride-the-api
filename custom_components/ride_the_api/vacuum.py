@@ -17,7 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN
 from .coordinator import RideTheApiCoordinator
 from .entity import RideTheApiEntity
-from .mapping import activity_for, battery_level
+from .mapping import activity_for, battery_level, vacuum_status
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ class RideTheApiVacuum(RideTheApiEntity, StateVacuumEntity):
         device = self._device
         if device is None:
             return None
-        name = activity_for(device.state_value("state"))
+        name = activity_for(vacuum_status(device.state))
         if name is None:
             return None
         return getattr(_VacuumActivity(), name, None)

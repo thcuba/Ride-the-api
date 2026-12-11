@@ -72,17 +72,64 @@ _SINGLE_PLATFORM_CAPABILITIES: dict[DeviceCapability, str] = {
     DeviceCapability.SCHEDULING: "switch",
 }
 
+# Il vocabolario canonico dello stato: le chiavi che un connettore scrive nel catalogo e che
+# ``/api/ha/devices`` serve. Un adapter che parla ``DeviceState`` usa invece i campi della
+# dataclass (``temp_actual``, ``on_off``): qui si accettano entrambi, ma il catalogo scrive queste.
+# Un connettore nuovo che inventa un nome diverso rompe ogni consumatore in silenzio, quindi la
+# lista e' anche il contratto da rispettare.
+CANONICAL_STATE_KEYS: tuple[str, ...] = (
+    "power",
+    "temp_target",
+    "temp_current",
+    "temp_outdoor",
+    "humidity",
+    "power_watts",
+    "energy",
+    "mode",
+    "fan_speed",
+    "swing_mode",
+    "battery",
+    "status",
+    "position",
+    "brightness",
+    "speed",
+    "air_quality",
+)
+
 # Capabilities that become a read-only sensor, with its HA device_class and unit.
-_SENSOR_CAPABILITIES: dict[DeviceCapability, tuple[str, str | None, str | None]] = {
-    # Ogni voce e' (suffisso, device_class, unita').
-    DeviceCapability.BATTERY: ("battery", "battery", "%"),
-    DeviceCapability.POWER_MONITORING: ("power", "power", "W"),
-    DeviceCapability.ENERGY_REPORTING: ("energy", "energy", "kWh"),
-    DeviceCapability.INDOOR_TEMP_SENSOR: ("indoor_temperature", "temperature", "°C"),
-    DeviceCapability.OUTDOOR_TEMP_SENSOR: ("outdoor_temperature", "temperature", "°C"),
-    DeviceCapability.HUMIDITY_SENSOR: ("humidity", "humidity", "%"),
-    DeviceCapability.AIR_QUALITY_SENSOR: ("air_quality", "aqi", None),
-    DeviceCapability.POSITION: ("position", None, "%"),
+_SENSOR_CAPABILITIES: dict[DeviceCapability, tuple[str, str, str | None, str | None]] = {
+    # Ogni voce e' (suffisso dell'entity_id, chiave di stato, device_class, unita').
+    # Il suffisso resta leggibile ("indoor_temperature") mentre la chiave letta e' quella che il
+    # catalogo scrive davvero ("temp_current"): rinominare l'uno per l'altro cambierebbe gli
+    # entity_id gia' registrati in Home Assistant.
+    DeviceCapability.BATTERY: ("battery", "battery", "battery", "%"),
+    DeviceCapability.POWER_MONITORING: ("power", "power_watts", "power", "W"),
+    DeviceCapability.ENERGY_REPORTING: ("energy", "energy", "energy", "kWh"),
+    DeviceCapability.INDOOR_TEMP_SENSOR: (
+        "indoor_temperature",
+        "temp_current",
+        "temperature",
+        "°C",
+    ),
+    DeviceCapability.OUTDOOR_TEMP_SENSOR: (
+        "outdoor_temperature",
+        "temp_outdoor",
+        "temperature",
+        "°C",
+    ),
+    DeviceCapability.HUMIDITY_SENSOR: ("humidity", "humidity", "humidity", "%"),
+    DeviceCapability.AIR_QUALITY_SENSOR: ("air_quality", "air_quality", "aqi", None),
+    DeviceCapability.POSITION: ("position", "position", None, "%"),
+}
+
+# La chiave di stato che ogni piattaforma singola legge, nell'ordine in cui provarle.
+_SINGLE_PLATFORM_STATE_KEYS: dict[str, tuple[str, ...]] = {
+    "cover": ("position",),
+    "light": ("power", "on_off"),
+    "media_player": ("power", "on_off"),
+    "lock": ("locked", "lock_state"),
+    "camera": ("power", "on_off"),
+    "switch": ("power", "on_off"),
 }
 
 # Platforms that can already express on/off, so no extra switch is needed.
@@ -156,6 +203,20 @@ def _state_value(state: DeviceState | None, key: str) -> Any:
     return getattr(state, key, None)
 
 
+def _first_state_value(state: DeviceState | None, *keys: str) -> Any:
+    """The first of ``keys`` the device actually reports.
+
+    Serve a chi deve leggere il vocabolario del catalogo (``power``) e, se non c'e', quello della
+    dataclass (``on_off``): un adapter puo' usare l'uno o l'altro, e nessuno dei due deve
+    diventare un'entita' muta.
+    """
+    for key in keys:
+        value = _state_value(state, key)
+        if value is not None:
+            return value
+    return None
+
+
 def _descriptor(
     info: DeviceInfo,
     suffix: str,
@@ -181,7 +242,7 @@ def _climate_entity(
         info.name or info.device_id,
         command_map=_climate_commands(capabilities),
         state_attributes={
-            "current_temperature": _state_value(state, "temp_actual"),
+            "current_temperature": _first_state_value(state, "temp_current", "temp_actual"),
             "target_temperature": _state_value(state, "temp_target"),
             "current_humidity": _state_value(state, "humidity"),
             "hvac_mode": _state_value(state, "mode"),
@@ -204,7 +265,7 @@ def _vacuum_entity(
         command_map=_vacuum_commands(capabilities),
         state_attributes={
             "battery_level": _state_value(state, "battery"),
-            "status": _state_value(state, "status"),
+            "status": _first_state_value(state, "status", "state"),
             "fan_speed": _state_value(state, "fan_speed"),
         },
     )
@@ -236,7 +297,11 @@ def _single_platform_entities(
             platform,
             f"{base_name} {capability.value.replace('_', ' ')}",
             command_map=_single_platform_commands(capability, platform),
-            state_attributes={"value": _state_value(state, capability.value)},
+            state_attributes={
+                "value": _first_state_value(
+                    state, *_SINGLE_PLATFORM_STATE_KEYS.get(platform, (capability.value,))
+                )
+            },
         )
         for capability, platform in _SINGLE_PLATFORM_CAPABILITIES.items()
         if capability in capabilities
@@ -255,9 +320,9 @@ def _sensor_entities(
             f"{base_name} {suffix.replace('_', ' ')}",
             device_class=device_class,
             unit=unit,
-            state_attributes={"value": _state_value(state, suffix)},
+            state_attributes={"value": _state_value(state, state_key)},
         )
-        for capability, (suffix, device_class, unit) in _SENSOR_CAPABILITIES.items()
+        for capability, (suffix, state_key, device_class, unit) in _SENSOR_CAPABILITIES.items()
         if capability in capabilities
     ]
 
@@ -323,6 +388,8 @@ def entities_to_dicts(entities: list[EntityDescriptor]) -> list[dict[str, Any]]:
 
 
 # I campi che ``DeviceState`` conosce per nome: tutto il resto vive in ``attributes``.
+# ``temp_current`` non e' qui di proposito: non e' un campo della dataclass, quindi resta in
+# ``attributes`` e ``_state_value`` lo trova li' prima di guardare i campi nominati.
 _CLIMATE_STATE_FIELDS: tuple[str, ...] = (
     "temp_target",
     "temp_actual",

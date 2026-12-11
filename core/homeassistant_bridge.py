@@ -390,9 +390,11 @@ class HomeAssistantBridge:
 
             values: dict[str, Any] = {}
             if "battery_level" in self.state:
-                values["battery_level"] = self.state["battery_level"]
+                values["battery"] = self.state["battery_level"]
+            # Il catalogo chiama ``status`` quello che il bridge chiama ``state``: senza questa
+            # traduzione l'entita' vacuum del catalogo restava senza attivita'.
             if "state" in self.state:
-                values["state"] = self.state["state"]
+                values["status"] = self.state["state"]
             if "fan_speed" in self.state:
                 values["fan_speed"] = self.state["fan_speed"]
             if values:

@@ -61,11 +61,11 @@ def _device_block(device: dict[str, Any]) -> dict[str, Any]:
         "identifiers": [f"ride_the_api_{device['device_id']}"],
         "name": device.get("name") or device["device_id"],
         "manufacturer": device.get("vendor") or "Ride-the-API",
-        "model": device.get("device_type") or "unknown",
+        # ``to_dict()`` emette ``protocol``, non ``device_type``: leggere la chiave sbagliata
+        # faceva finire ogni dispositivo in Home Assistant come modello "unknown".
+        "model": device.get("model") or device.get("protocol") or "unknown",
         "via_device": DEFAULT_NODE_ID,
     }
-    if device.get("model"):
-        block["model"] = device["model"]
     if device.get("firmware_version"):
         block["sw_version"] = device["firmware_version"]
     return block
@@ -81,6 +81,12 @@ def build_discovery_payload(
     """Build ``(topic, payload)`` for one entity.
 
     ``device`` is the dict returned by ``GET /api/devices/{id}``.
+
+    Il payload contiene solo chiavi che Home Assistant riconosce: ``platform`` e' il segmento del
+    topic, non un campo, e ``command_map`` non esiste nel protocollo di discovery. La discovery e'
+    quindi di sola lettura: un ``command_topic`` verso un topic che nessuno ascolta darebbe
+    entita' che sembrano comandabili e non lo sono. I comandi passano dall'integrazione HACS o da
+    ``POST /api/ha/devices/{id}/command``.
     """
     object_id = _slug(entity.entity_id)
     topic = f"{discovery_prefix}/{entity.platform}/{node_id}/{object_id}/config"
@@ -89,7 +95,6 @@ def build_discovery_payload(
         "unique_id": f"ride_the_api_{object_id}",
         "name": entity.name,
         "device": _device_block(device),
-        "platform": entity.platform,
     }
     if entity.device_class:
         payload["device_class"] = entity.device_class
@@ -97,12 +102,6 @@ def build_discovery_payload(
         payload["unit_of_measurement"] = entity.unit
     if not entity.enabled_by_default:
         payload["enabled_by_default"] = False
-
-    # Commands are routed through the hub's REST API, so the payload carries the
-    # command topic rather than a device-specific one.
-    if entity.command_map:
-        payload["command_topic"] = f"{node_id}/{object_id}/set"
-        payload["command_map"] = entity.command_map
 
     if entity.state_attributes:
         payload["json_attributes_topic"] = f"{node_id}/{object_id}/attributes"

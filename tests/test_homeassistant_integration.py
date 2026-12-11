@@ -163,13 +163,31 @@ def test_a_temperature_outside_the_sane_range_is_clamped(mapping: Any) -> None:
 
 def test_the_current_temperature_is_read_where_the_catalog_puts_it(mapping: Any) -> None:
     indoor = 21.5
+    assert mapping.current_temperature({"temp_current": indoor}) == indoor
+    # I nomi vecchi restano letti: una config gia' scritta non deve diventare un'entita' muta.
     assert mapping.current_temperature({"indoor_temperature": indoor}) == indoor
     other = 19.0
     assert mapping.current_temperature({"current_temperature": other}) == other
     assert mapping.current_temperature({}) is None
 
 
+def test_the_target_temperature_is_read_where_the_catalog_puts_it(mapping: Any) -> None:
+    wanted = 22.0
+    assert mapping.target_temperature({"temp_target": wanted}) == wanted
+    assert mapping.target_temperature({"target_temperature": wanted}) == wanted
+    assert mapping.target_temperature({"temp_target": 45}) == mapping.MAX_TEMP
+
+
 def test_power_is_only_on_when_the_catalog_says_so(mapping: Any) -> None:
     assert mapping.is_on({"power": True}) is True
     assert mapping.is_on({"power": False}) is False
+    assert mapping.is_on({"on_off": True}) is True
     assert mapping.is_on({}) is False
+
+
+def test_the_vacuum_status_is_read_under_both_names(mapping: Any) -> None:
+    """Il catalogo scrive ``status``, il bridge storico ``state``: entrambi devono funzionare."""
+    assert mapping.vacuum_status({"status": "cleaning"}) == "cleaning"
+    assert mapping.vacuum_status({"state": "docked"}) == "docked"
+    assert mapping.vacuum_status({}) is None
+    assert mapping.activity_for(mapping.vacuum_status({"status": "cleaning"})) == "CLEANING"

@@ -46,7 +46,9 @@ class RideTheApiLight(RideTheApiEntity, LightEntity):
         device = self._device
         if device is None:
             return None
-        value = device.state_value("on_off")
+        value = device.state_value("power")
+        if value is None:
+            value = device.state_value("on_off")
         return None if value is None else bool(value)
 
     @property
