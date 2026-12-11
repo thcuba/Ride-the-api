@@ -287,6 +287,12 @@ _COMMANDS: dict[str, Callable[[Any, Any], None]] = {
     "set_mode": _mode,
     "set_swing": lambda device, value: device.set_attribute(swing_vertical=bool(value)),
     "set_target_temperature": _temperature,
+    # Gli alias che il modello di entita' usa davvero: ``_climate_commands`` mappa
+    # ``set_temperature`` e ``turn_on``/``turn_off``, e senza queste voci un comando partito da
+    # Home Assistant tornava NOT_SUPPORTED su ogni clima Midea.
+    "set_temperature": _temperature,
+    "turn_on": lambda device, _value: device.set_attribute(power=True),
+    "turn_off": lambda device, _value: device.set_attribute(power=False),
 }
 
 

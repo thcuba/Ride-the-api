@@ -13,7 +13,7 @@ from datetime import timedelta
 from typing import Any
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import RideApiClient, RideApiConnectionError, RideApiError
@@ -104,8 +104,17 @@ class RideTheApiCoordinator(DataUpdateCoordinator[dict[str, RideTheApiDevice]]):
     async def async_send_command(
         self, device_id: str, command: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any]:
-        """Send one command, flattening a single-argument payload to the hub's ``value``."""
+        """Send one command, flattening a single-argument payload to the hub's ``value``.
+
+        Il contratto del hub e' ``{"command": ..., "value": ...}``: un valore solo. Mandare un
+        dizionario intero come ``value`` lo faceva arrivare all'handler come un argomento
+        posizionale di tipo sbagliato, quindi qui si rifiuta invece di indovinare.
+        """
         value: Any = None
         if params:
-            value = next(iter(params.values())) if len(params) == 1 else dict(params)
+            if len(params) > 1:
+                raise HomeAssistantError(
+                    f"{command}: il hub accetta un valore solo, non {sorted(params)}"
+                )
+            value = next(iter(params.values()))
         return await self.client.async_send_command(device_id, command, value)

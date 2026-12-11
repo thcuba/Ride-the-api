@@ -109,16 +109,27 @@ def _temperature(value: object) -> float | None:
 
 
 def current_temperature(state: dict[str, object]) -> float | None:
-    return _temperature(state.get("indoor_temperature", state.get("current_temperature")))
+    """La temperatura misurata, con i nomi del catalogo prima e quelli vecchi come fallback."""
+    return _temperature(
+        state.get("temp_current", state.get("indoor_temperature", state.get("current_temperature")))
+    )
 
 
 def target_temperature(state: dict[str, object]) -> float | None:
-    raw = _temperature(state.get("target_temperature", state.get("temperature")))
+    raw = _temperature(
+        state.get("temp_target", state.get("target_temperature", state.get("temperature")))
+    )
     if raw is None:
         return None
     return max(MIN_TEMP, min(MAX_TEMP, raw))
 
 
 def is_on(state: dict[str, object]) -> bool:
-    power = state.get("power")
+    """Acceso o spento: il catalogo scrive ``power``, la dataclass ``on_off``."""
+    power = state.get("power", state.get("on_off"))
     return power is True
+
+
+def vacuum_status(state: dict[str, object]) -> object:
+    """Lo stato di un robot: il catalogo scrive ``status``, il bridge storico ``state``."""
+    return state.get("status", state.get("state"))

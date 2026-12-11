@@ -86,6 +86,36 @@ dell'integrazione. Questo è il motivo per cui il catalogo è stato fatto prima.
 Uno stato che l'integrazione non conosce **non viene inventato**: l'entità resta senza attività
 invece di dire "in pausa" quando non lo è.
 
+### Il vocabolario dello stato
+
+Il catalogo tiene lo stato di un dispositivo in un dizionario piatto, e queste sono le chiavi che
+un connettore deve scrivere. Sono anche quelle che `/api/ha/devices` serve e che ogni consumatore
+(integrazione, MQTT discovery, REST) legge: un connettore che inventa un nome diverso non rompe
+niente in modo visibile, produce solo entità mute.
+
+| Chiave | Significato | Chi la scrive |
+|---|---|---|
+| `power` | acceso/spento | Midea, Shelly, qualunque connettore con `power` |
+| `temp_target` | temperatura impostata | Midea (`target_temperature` → `temp_target`) |
+| `temp_current` | temperatura misurata | Midea (`indoor_temperature` → `temp_current`) |
+| `temp_outdoor` | temperatura esterna | Midea |
+| `humidity` | umidità relativa | Midea |
+| `power_watts` | potenza assorbita | Midea (`realtime_power`) |
+| `energy` | energia cumulata | connettori con `energy_reporting` |
+| `mode` | modo HVAC (`auto`, `cool`, `dry`, `heat`, `fan_only`) | Midea |
+| `fan_speed` | velocità ventola (`auto`, `silent`, `low`, `medium`, `high`) | Midea |
+| `swing_mode` | oscillazione | Midea |
+| `battery` | batteria in percentuale | bridge JSON-over-MQTT |
+| `status` | stato di un robot (`idle`, `cleaning`, `docked`, …) | bridge JSON-over-MQTT |
+| `position` | posizione di una tapparella, 0-100 | connettori con `cover_control` |
+| `brightness` | luminosità, 0-255 | connettori con `light_control` |
+| `speed` | velocità di un ventilatore, percentuale | connettori con `fan_speed_control` |
+| `air_quality` | indice di qualità dell'aria | connettori con `air_quality_sensor` |
+
+La lista vive in `core/entity_model.py` come `CANONICAL_STATE_KEYS`, e un test la confronta con
+quello che i connettori scrivono davvero. Un adapter che parla `DeviceState` usa invece i campi
+della dataclass (`temp_actual`, `on_off`): il modello legge entrambi, ma il catalogo scrive queste.
+
 ### Il servizio `send_command`
 
 Una capability che il hub sa descrivere ma per cui non esiste ancora una piattaforma (per ora
@@ -108,6 +138,13 @@ broker ma vuole vedere che cosa il hub direbbe, o a chi pubblica con i propri st
 `POST /api/ha/mqtt/discovery/publish` pubblica sul broker configurato nella sezione `homeassistant`
 della configurazione, e risponde `409` se quel broker non c'è invece di inventare un indirizzo.
 
+La discovery MQTT è **di sola lettura**: il payload contiene solo chiavi che Home Assistant
+riconosce (`unique_id`, `name`, `device`, `device_class`, `unit_of_measurement`,
+`json_attributes_topic`) e nessun `command_topic`, perché nessun processo del hub ascolta un topic
+di comando. Un `command_topic` verso un topic muto darebbe entità che sembrano comandabili e non lo
+sono. Per comandare i dispositivi ci sono due strade, entrambe reali: l'integrazione HACS, oppure
+`POST /api/ha/devices/{id}/command`.
+
 ## Cosa non fa
 
 - **non sostituisce i connettori**: se un dispositivo non è nel catalogo, non compare qui;
@@ -127,8 +164,13 @@ Verificato, senza Home Assistant:
   produrre (`tests/test_homeassistant_integration.py`);
 - la copertura delle traduzioni `it`/`en` rispetto a `strings.json`;
 - i comandi inviati sono quelli che gli handler del catalogo già capiscono (`start`, `pause`,
-  `stop`, `return_to_base`, `set_mode`, `set_target_temperature`, `set_fan_speed`, `power_on`,
-  `power_off`);
+  `stop`, `return_to_base`, `set_mode`, `set_target_temperature`, `set_temperature`, `set_fan_speed`,
+  `set_swing`, `power_on`, `power_off`, `turn_on`, `turn_off`);
+- che il vocabolario dello stato del catalogo (`temp_current`, `power`, `status`, …) arriva fino
+  alle entità, e che i nomi vecchi restano letti come fallback (`tests/test_entity_model.py`,
+  `tests/test_homeassistant_integration.py`);
+- che i payload di discovery MQTT contengono solo chiavi che Home Assistant riconosce
+  (`tests/test_device_catalog.py`);
 - le rotte `/api/ha/devices`, `/api/ha/devices/{id}/entities`, `/api/ha/capabilities` e le due rotte
   di discovery MQTT (`tests/test_device_catalog.py`);
 - la struttura del componente secondo il validatore ufficiale di Home Assistant (**hassfest**, in CI).

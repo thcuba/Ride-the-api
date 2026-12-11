@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from adapters.base import DeviceCapability, DeviceInfo, DeviceState
 from core.entity_model import (
+    CANONICAL_STATE_KEYS,
     SUPPORTED_PLATFORMS,
     build_entities,
     entities_for_catalog_device,
@@ -243,3 +244,75 @@ class TestCatalogBridge:
         }
         entities = entities_for_catalog_device(device)
         assert entities[0].state_attributes["value"] is None
+
+    def test_a_midea_shaped_dict_reaches_every_temperature(self):
+        """Il connettore Midea scrive ``temp_current``: se il modello legge ``temp_actual``,
+        ogni clima reale arriva in Home Assistant senza temperatura misurata."""
+        device = {
+            "device_id": "ac1",
+            "name": "AC",
+            "vendor": "midea",
+            "protocol": "midea",
+            "capabilities": [
+                "temperature_control",
+                "mode_control",
+                "fan_speed_control",
+                "indoor_temp_sensor",
+                "outdoor_temp_sensor",
+                "power_monitoring",
+            ],
+            "state": {
+                "power": True,
+                "mode": "cool",
+                "fan_speed": "auto",
+                "temp_target": 24.0,
+                "temp_current": 26.5,
+                "temp_outdoor": 33.0,
+                "power_watts": 640,
+            },
+        }
+        entities = entities_for_catalog_device(device)
+        climate = next(entity for entity in entities if entity.platform == "climate")
+        assert climate.state_attributes["current_temperature"] == 26.5
+        assert climate.state_attributes["target_temperature"] == 24.0
+
+        sensors = {entity.entity_id: entity for entity in entities if entity.platform == "sensor"}
+        assert sensors["ac1_indoor_temperature"].state_attributes["value"] == 26.5
+        assert sensors["ac1_outdoor_temperature"].state_attributes["value"] == 33.0
+        assert sensors["ac1_power"].state_attributes["value"] == 640
+
+    def test_a_vacuum_status_is_read_under_the_catalog_name(self):
+        device = {
+            "device_id": "robot1",
+            "name": "Robot",
+            "vendor": "acme",
+            "protocol": "jsonmqtt",
+            "capabilities": ["vacuum", "battery"],
+            "state": {"battery": 80, "status": "cleaning"},
+        }
+        vacuum = next(
+            entity for entity in entities_for_catalog_device(device) if entity.platform == "vacuum"
+        )
+        assert vacuum.state_attributes["status"] == "cleaning"
+        assert vacuum.state_attributes["battery_level"] == 80
+
+    def test_a_switch_reads_the_power_the_catalog_writes(self):
+        device = {
+            "device_id": "plug1",
+            "name": "Plug",
+            "vendor": "acme",
+            "protocol": "shelly",
+            "capabilities": ["heat_recovery"],
+            "state": {"power": True},
+        }
+        entities = entities_for_catalog_device(device)
+        assert entities[0].platform == "switch"
+        assert entities[0].state_attributes["value"] is True
+
+    def test_the_canonical_keys_are_the_ones_the_connectors_write(self):
+        """La lista e' il contratto: se un connettore inventa un nome, questo test lo dice."""
+        assert "temp_current" in CANONICAL_STATE_KEYS
+        assert "power" in CANONICAL_STATE_KEYS
+        assert "status" in CANONICAL_STATE_KEYS
+        assert "temp_actual" not in CANONICAL_STATE_KEYS
+        assert "on_off" not in CANONICAL_STATE_KEYS

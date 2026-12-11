@@ -426,6 +426,37 @@ def test_the_mqtt_discovery_payloads_are_offered_without_a_broker() -> None:
     assert all(topic.endswith("/config") for topic in topics)
 
 
+def test_a_discovery_payload_carries_only_keys_home_assistant_knows() -> None:
+    """``platform`` e' il segmento del topic, non un campo; ``command_map`` non esiste nel
+    protocollo. Un ``command_topic`` verso un topic che nessuno ascolta promette comandi che non
+    arrivano da nessuna parte."""
+    get_catalog().upsert(
+        "robot1",
+        name="Robot",
+        model="X1",
+        protocol="mqtt-json",
+        capabilities=["vacuum", "battery"],
+    )
+    body = _client().get("/api/ha/mqtt/discovery").json()
+    for message in body["messages"]:
+        payload = message["payload"]
+        assert "platform" not in payload
+        assert "command_map" not in payload
+        assert "command_topic" not in payload
+        assert payload["unique_id"].startswith("ride_the_api_")
+        assert payload["device"]["identifiers"] == ["ride_the_api_robot1"]
+        # ``to_dict()`` emette ``protocol``: leggere ``device_type`` dava modello "unknown".
+        assert payload["device"]["model"] == "X1"
+
+
+def test_a_device_without_a_model_still_names_its_protocol() -> None:
+    get_catalog().upsert("plug1", name="Plug", protocol="shelly", capabilities=["battery"])
+    body = _client().get("/api/ha/mqtt/discovery").json()
+    models = {message["payload"]["device"]["model"] for message in body["messages"]}
+    assert "shelly" in models
+    assert "unknown" not in models
+
+
 def test_publishing_without_a_broker_is_refused_not_invented() -> None:
     response = _client().post("/api/ha/mqtt/discovery/publish")
     assert response.status_code == 409

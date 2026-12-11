@@ -315,6 +315,8 @@ def test_a_catalog_command_takes_the_same_path_as_a_ha_command() -> None:
 
 @pytest.mark.usefixtures("catalog")
 def test_the_state_reaches_the_catalog_with_standard_names() -> None:
+    """Il catalogo chiama ``battery`` e ``status`` quello che il bridge chiama ``battery_level`` e
+    ``state``: senza la traduzione l'entita' vacuum del catalogo restava senza attivita'."""
     bridge = _bridge()
     bridge.absorb_device_payload(
         {"data": {"method": "properties_changed", "params": [{"siid": 3, "piid": 1, "value": 87}]}}
@@ -322,4 +324,4 @@ def test_the_state_reaches_the_catalog_with_standard_names() -> None:
     bridge.publish_state()
     device = get_catalog().get("852498922")
     assert device is not None
-    assert device.state["battery_level"] == 87
+    assert device.state["battery"] == 87
