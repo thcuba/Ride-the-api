@@ -108,9 +108,12 @@ curl -s -X POST -H "X-API-Key: $RIDE_API_KEY" -H "Content-Type: application/json
 ```
 
 `validate` answers with the parsed profile or with the reason it was rejected, and never writes
-anything. A profile that fails validation is also reported by the preflight, with the file name and
-the reason, because a device that silently does not exist is the failure this whole mechanism is
-meant to prevent.
+anything. A rejected profile comes back as HTTP 422 with `reason` plus an `errors` list — one entry
+per bad field, with `field`, `message` and `type` — so the caller knows what to fix without reading
+a validator's traceback. A failure that is *ours* (not a validation error) is answered with
+`"reason": "profile validation failed"`, and the detail stays in the server log. A profile that fails
+validation is also reported by the preflight, with the file name and the reason, because a device
+that silently does not exist is the failure this whole mechanism is meant to prevent.
 
 ## Where profiles live
 
