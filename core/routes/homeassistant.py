@@ -187,7 +187,20 @@ async def run_preflight(only: str | None = None) -> JSONResponse:
     """
     from core import preflight, server  # noqa: PLC0415 - lazy, come per gli altri router
 
-    selected = [name for name in only.split(",") if name.strip()] if only else None
+    selected = [name.strip().lower() for name in only.split(",") if name.strip()] if only else None
+    valid_groups = list(preflight.GROUPS)
+    unknown = sorted(set(selected or []) - set(valid_groups))
+    if unknown:
+        # I nomi vengono da chi chiama: si rimandano indietro come dati, insieme all'elenco dei
+        # gruppi veri, e mai come testo di un'eccezione (CodeQL py/stack-trace-exposure).
+        return JSONResponse(
+            {
+                "error": "unknown preflight group(s)",
+                "unknown": unknown,
+                "valid_groups": valid_groups,
+            },
+            status_code=400,
+        )
     config = server.config_manager.config
     try:
         report = await asyncio.to_thread(
@@ -199,8 +212,11 @@ async def run_preflight(only: str | None = None) -> JSONResponse:
             cert_manager=getattr(server, "cert_manager", None),
             only=selected,
         )
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+    except ValueError:
+        # Rete di sicurezza: la whitelist e' gia' stata fatta sopra, quindi qui si arriva solo per
+        # un difetto nostro, e il suo testo resta nel log.
+        logger.exception("Il preflight ha rifiutato la richiesta")
+        return JSONResponse({"error": "invalid preflight request"}, status_code=400)
     return JSONResponse(report.to_dict())
 
 
@@ -271,6 +287,8 @@ async def validate_profile(request: Request) -> JSONResponse:
     chi prepara un profilo per un dispositivo nuovo sa *adesso* cosa non va, invece di scoprirlo
     al primo comando rifiutato.
     """
+    from pydantic import ValidationError  # noqa: PLC0415
+
     from core.device_profile import DeviceProfile  # noqa: PLC0415
 
     try:
@@ -279,8 +297,29 @@ async def validate_profile(request: Request) -> JSONResponse:
         return JSONResponse({"valid": False, "reason": "body is not valid JSON"}, status_code=400)
     try:
         profile = DeviceProfile.model_validate(body)
-    except Exception as exc:  # noqa: BLE001 - il messaggio di pydantic e' la parte utile
-        return JSONResponse({"valid": False, "reason": str(exc)}, status_code=422)
+    except ValidationError as exc:
+        # Dati strutturati, non il testo dell'eccezione: chi chiama ha bisogno di sapere *quale
+        # campo* e *perche'*, e nient'altro (CodeQL py/stack-trace-exposure).
+        return JSONResponse(
+            {
+                "valid": False,
+                "reason": "profile does not validate",
+                "errors": [
+                    {
+                        "field": ".".join(str(part) for part in error["loc"]),
+                        "message": error["msg"],
+                        "type": error["type"],
+                    }
+                    for error in exc.errors(include_url=False, include_input=False)
+                ],
+            },
+            status_code=422,
+        )
+    except Exception:  # noqa: BLE001 - un difetto nostro non deve diventare un payload
+        logger.exception("La validazione di un profilo e' esplosa")
+        return JSONResponse(
+            {"valid": False, "reason": "profile validation failed"}, status_code=500
+        )
     return JSONResponse({"valid": True, "profile": profile.to_dict()})
 
 
