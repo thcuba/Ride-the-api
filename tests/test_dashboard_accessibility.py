@@ -60,6 +60,21 @@ def test_primary_navigation_accessibility_across_pages():
         )
 
 
+def test_shared_navigation_and_motion_preferences():
+    css_path = Path("webui/static/app.css")
+    assert css_path.exists(), "webui/static/app.css must exist"
+    css = css_path.read_text(encoding="utf-8")
+
+    assert "min-height: 44px" in css
+    assert ".primary-nav a::after" in css
+    assert "content: none" in css
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert "animation-iteration-count: 1" in css
+    assert "transition: none" in css
+    assert ".global-stat.active" in css
+    assert "inset 0 -3px var(--accent)" in css
+
+
 def test_configuration_sidebar_accessibility():
     config_path = Path("webui/config.html")
     config_js = Path("webui/static/js/config.js")
