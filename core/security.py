@@ -476,3 +476,34 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
                     raw.append((name, value))
 
         return response
+
+
+# The Web UI is served as plain files whose URL does not change when the file does
+# (dashboard.html pins the same `?v=<date>` on every script, and the date is not bumped
+# on every edit). Without a directive the browser applies heuristic caching and keeps
+# running the JS it already has: after a deploy that fixed a bug in the panel the old
+# code was still executing until a hard reload. `no-cache` does not mean "do not store"
+# -- it means "revalidate before use", and StaticFiles already answers 304 Not Modified
+# when the ETag still matches, so an unchanged asset costs one conditional request.
+_WEBUI_STATIC_PREFIX = "/static/"
+_WEBUI_PAGE_PATHS = frozenset({"/", "/patterns", "/config", "/options"})
+_WEBUI_PAGE_PREFIX = "/patterns/"
+
+
+class WebUiRevalidateMiddleware(BaseHTTPMiddleware):
+    """Make the browser revalidate Web UI assets instead of reusing them blind."""
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        response = await call_next(request)
+        if request.method not in ("GET", "HEAD"):
+            return response
+        path = request.url.path
+        is_webui = (
+            path.startswith(_WEBUI_STATIC_PREFIX)
+            or path in _WEBUI_PAGE_PATHS
+            or path.startswith(_WEBUI_PAGE_PREFIX)
+        )
+        if is_webui:
+            # setdefault semantics: a route that states its own policy keeps it.
+            response.headers.setdefault("cache-control", "no-cache")
+        return response
