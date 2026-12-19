@@ -125,6 +125,7 @@ from core.security import (
     CrossSiteRequestGuard,
     MaxBodySizeMiddleware,
     SecurityHeadersMiddleware,
+    WebUiRevalidateMiddleware,
     setup_token,
 )
 from core.tls_frontend import TLSFrontend, start_tls_frontend
@@ -885,6 +886,11 @@ app.add_middleware(
 # Security response headers (defense-in-depth against clickjacking, MIME sniffing, XSS)
 
 app.add_middleware(SecurityHeadersMiddleware)
+
+# Web UI assets keep their URL when the file changes: have the browser revalidate them
+# (304 on the ETag) instead of running yesterday's JS until someone hard-reloads.
+
+app.add_middleware(WebUiRevalidateMiddleware)
 
 
 # FastAPI does not map JSONDecodeError from unguarded
