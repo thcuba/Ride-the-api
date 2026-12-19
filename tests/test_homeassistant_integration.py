@@ -11,14 +11,28 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import struct
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from core.entity_model import SUPPORTED_PLATFORMS
 
-INTEGRATION = Path(__file__).resolve().parent.parent / "custom_components" / "ride_the_api"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INTEGRATION = REPO_ROOT / "custom_components" / "ride_the_api"
+HAOS_ADDON = REPO_ROOT / "deploy" / "haos"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MIN_ICON_SIZE = 128  # dimensione consigliata da Home Assistant per le icone
+
+
+def _png_size(path: Path) -> tuple[int, int]:
+    data = path.read_bytes()
+    assert data.startswith(PNG_SIGNATURE)
+    assert data[12:16] == b"IHDR"
+    width, height = struct.unpack(">II", data[16:24])
+    return width, height
 
 
 def _load(name: str) -> Any:
@@ -54,6 +68,33 @@ def test_the_manifest_is_what_home_assistant_needs(manifest: dict[str, Any]) -> 
     assert manifest["version"]
     # nessuna dipendenza esterna: aiohttp e voluptuous sono gia' in Home Assistant
     assert manifest["requirements"] == []
+
+
+def test_hacs_finds_the_local_brand_icon(manifest: dict[str, Any]) -> None:
+    """HACS cerca ``brand/icon.png`` nel componente prima di ripiegare sul repo brands."""
+    icon = INTEGRATION / "brand" / "icon.png"
+    width, height = _png_size(icon)
+    assert width == height
+    assert width >= MIN_ICON_SIZE
+    assert manifest["domain"] == "ride_the_api"
+
+
+def test_the_haos_repository_metadata_sits_at_the_repository_root() -> None:
+    """Supervisor valida solo il ``repository.yaml`` nella radice del repo git."""
+    metadata = yaml.safe_load((REPO_ROOT / "repository.yaml").read_text(encoding="utf-8"))
+    assert isinstance(metadata, dict)
+    assert metadata["name"] == "Ride-the-API Add-ons"
+    assert metadata["url"] == "https://github.com/thcuba/Ride-the-api"
+    assert not (HAOS_ADDON / "repository.yaml").exists()
+
+
+def test_the_haos_addon_has_an_icon_beside_its_config() -> None:
+    """Supervisor legge ``icon.png`` dalla cartella che contiene ``config.yaml``."""
+    config = yaml.safe_load((HAOS_ADDON / "config.yaml").read_text(encoding="utf-8"))
+    assert config["slug"] == "ride_the_api"
+    width, height = _png_size(HAOS_ADDON / "icon.png")
+    assert width == height
+    assert width >= MIN_ICON_SIZE
 
 
 def test_every_platform_named_in_the_setup_exists() -> None:

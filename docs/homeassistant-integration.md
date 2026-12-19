@@ -256,7 +256,10 @@ Verificato, senza Home Assistant:
   (`tests/test_device_profile.py`);
 - il preflight, gruppo per gruppo, compresi i certificati in scadenza e i controlli dichiarati dai
   profili (`tests/test_preflight.py`);
-- la struttura del componente secondo il validatore ufficiale di Home Assistant (**hassfest**, in CI).
+- la struttura del componente secondo il validatore ufficiale di Home Assistant (**hassfest**, in CI);
+- il `repository.yaml` nella radice del repo, `deploy/haos/icon.png` accanto a `config.yaml` e
+  `custom_components/ride_the_api/brand/icon.png` per l'icona locale dell'integrazione
+  (`tests/test_homeassistant_integration.py`).
 
 **Non verificato:** il caricamento dentro un'istanza reale di Home Assistant. Le parti che dipendono
 da HA (`coordinator`, `entity`, piattaforme) non sono state eseguite in HA. Va provato installando il
