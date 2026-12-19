@@ -353,7 +353,10 @@ When `enabled`, a small HTTP server is started on its **own port** (default
 Prometheus text exposition format. It exposes the custom `ride_api_*` metrics
 listed in `api.md` (requests/local-hits/cloud-misses counters, device-count and
 buffer-size gauges) plus the standard `python_*` runtime metrics. The gauges are
-refreshed every few seconds from the device registry. When `enabled` is
+refreshed every few seconds from live state. `ride_api_buffer_size_bytes` is
+the actual pending (unflushed) occupancy of the capture buffer across all
+devices — it grows as pairs are captured and drops when they are flushed or
+deleted — not the configured `context_buffer_size` capacity. When `enabled` is
 `false`, the server is not started (the port stays closed).
 
 ### observability.tracing

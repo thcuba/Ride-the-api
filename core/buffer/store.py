@@ -42,6 +42,10 @@ class BufferStore(ABC):
         """Return the current buffer size in bytes for the device."""
 
     @abstractmethod
+    async def get_pending_bytes(self, device_id: str | None = None) -> int:
+        """Return pending (unflushed) occupancy in bytes, for one device or all of them."""
+
+    @abstractmethod
     async def clear_cache(self, device_id: str) -> None:
         """Clear the per-device session cache."""
 

@@ -201,7 +201,7 @@ Exposed metrics (from `prometheus-client` and custom metrics):
 | `ride_api_local_hits_total` | Counter | Local responses served |
 | `ride_api_cloud_misses_total` | Counter | Requests forwarded to the cloud |
 | `ride_api_device_count` | Gauge | Registered devices |
-| `ride_api_buffer_size_bytes` | Gauge | Total buffer size |
+| `ride_api_buffer_size_bytes` | Gauge | Pending (unflushed) buffer occupancy |
 | `python_*` | — | Standard Python runtime metrics |
 
 **Status codes**: `200` OK. When `observability.metrics.enabled` is `false`,
@@ -381,6 +381,8 @@ relay was a one-off. A device that never refused reports `tls_refusals: 0`.
 Real-time statistics for a device (alias of `/api/devices/{device_id}`).
 
 **Response** `{"stats": { ... }}` — same fields as `/api/devices/{device_id}`.
+`current_buffer_size_bytes` is the live pending (unflushed) occupancy of the
+device's buffer; `context_buffer_size` is its configured capacity threshold.
 
 ---
 

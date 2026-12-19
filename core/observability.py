@@ -62,7 +62,7 @@ class MetricsRegistry:
         )
         self.buffer_size_bytes = Gauge(
             "ride_api_buffer_size_bytes",
-            "Total buffer size in bytes",
+            "Pending unflushed buffer occupancy in bytes",
             registry=self.registry,
         )
 

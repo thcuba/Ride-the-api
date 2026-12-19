@@ -3,6 +3,7 @@
  * Device listing, filtering, detail panel, device connection settings, auto-switch.
  */
 let lastActiveElement = null;
+let openDeviceId = null;
 
 // ── Load device list ─────────────────────────────────────────────────────────
 async function loadDevices() {
@@ -184,6 +185,7 @@ async function loadDeviceStats(deviceId) {
     const stats = await res.json();
     const s = stats.stats, pct = s.match_rate_pct || 0, rc = rateClass(pct);
     const detail = document.getElementById('details');
+    openDeviceId = deviceId;
     detail.classList.remove('invisible');
 
     // SVG ring
@@ -238,12 +240,12 @@ async function loadDeviceStats(deviceId) {
         <div class="stat-box"><div class="num yellow">${s.patterns_learned}</div><div class="lbl">Patterns</div></div>
       </div>
       <div class="detail-rows">
-        <div class="detail-row"><span class="dr-label">Total Requests</span><span class="dr-value">${s.total_requests}</span></div>
+        <div class="detail-row"><span class="dr-label">Total Requests</span><span class="dr-value" id="stat-total-${escapeHtml(deviceId)}">${s.total_requests}</span></div>
         <div class="detail-row"><span class="dr-label">Mode</span>${modeBadge(s.mode)}</div>
         <div class="detail-row"><span class="dr-label">Threshold</span><span class="dr-value">${(s.match_threshold * 100).toFixed(0)}%</span></div>
-        <div class="detail-row"><span class="dr-label">Buffer</span><span class="dr-value">${(s.current_buffer_size_bytes / 1024).toFixed(1)} KB / ${(s.context_buffer_size / 1024).toFixed(0)} KB</span></div>
-        <div class="detail-row"><span class="dr-label">Flushes</span><span class="dr-value">${s.buffer_flushes}</span></div>
-        <div class="detail-row"><span class="dr-label">Templates</span><span class="dr-value">${s.templates_created}</span></div>
+        <div class="detail-row"><span class="dr-label">Buffer</span><span class="dr-value" id="stat-buffer-${escapeHtml(deviceId)}">${bufferUsageLabel(s)}</span></div>
+        <div class="detail-row"><span class="dr-label">Flushes</span><span class="dr-value" id="stat-flushes-${escapeHtml(deviceId)}">${s.buffer_flushes}</span></div>
+        <div class="detail-row"><span class="dr-label">Templates</span><span class="dr-value" id="stat-templates-${escapeHtml(deviceId)}">${s.templates_created}</span></div>
       </div>
       ${captureNote(s)}
       ${spark}
@@ -506,7 +508,37 @@ async function loadDeviceStats(deviceId) {
       } catch(e) { showToast('Failed to load device details', 'error'); }
     }
 
+function bufferUsageLabel(s) {
+  return `${(s.current_buffer_size_bytes / 1024).toFixed(1)} KB / ${(s.context_buffer_size / 1024).toFixed(0)} KB`;
+}
+
+// Lightweight live refresh of the open detail panel: updates only the summary
+// numbers in place, so forms, selections and expanded buffer entries are never
+// re-rendered. Failures stay silent; the next tick simply tries again.
+async function refreshOpenDeviceStats() {
+  const deviceId = openDeviceId;
+  if (!deviceId) return;
+  const detail = document.getElementById('details');
+  if (!detail || detail.classList.contains('invisible')) return;
+  try {
+    const res = await fetch(`/api/devices/${deviceId}/stats`);
+    if (!res.ok) return;
+    const payload = await res.json();
+    const s = payload.stats;
+    if (!s || openDeviceId !== deviceId) return;
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el && el.textContent !== text) el.textContent = text;
+    };
+    setText('stat-total-' + deviceId, String(s.total_requests ?? 0));
+    setText('stat-buffer-' + deviceId, bufferUsageLabel(s));
+    setText('stat-flushes-' + deviceId, String(s.buffer_flushes ?? 0));
+    setText('stat-templates-' + deviceId, String(s.templates_created ?? 0));
+  } catch (e) { /* polling must never interrupt the operator */ }
+}
+
 function closeDetails() {
+  openDeviceId = null;
   const detail = document.getElementById('details');
   if (detail) detail.classList.add('invisible');
   // Return focus to previously active element or first device card
@@ -707,6 +739,7 @@ window.filterByMode = filterByMode;
 window.clearDeviceSearch = clearDeviceSearch;
 window.filterDevices = filterDevices;
 window.loadDeviceStats = loadDeviceStats;
+window.refreshOpenDeviceStats = refreshOpenDeviceStats;
 window.closeDetails = closeDetails;
 window.switchMode = switchMode;
 window.deleteDevice = deleteDevice;

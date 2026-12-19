@@ -17,6 +17,7 @@ from urllib.parse import parse_qsl
 
 from sqlalchemy import select
 
+from core.buffer import create_buffer_store
 from core.capture_state import describe_capture
 from core.database import (
     DatabaseManager,
@@ -596,6 +597,11 @@ class LearningOrchestrator:
         if self.tracker is None:
             return {}
         stats = await self.tracker.get_stats(device_id)
+        # MatchStats only mirrors the buffer size at flush/delete time (and in RAM mode
+        # the adds never touch it), so report the live unflushed occupancy instead.
+        stats["current_buffer_size_bytes"] = await create_buffer_store(
+            self.db_manager
+        ).get_pending_bytes(device_id)
         async with self.db_manager.core_session() as session:
             result = await session.execute(
                 select(DeviceRegistry).where(DeviceRegistry.device_id == device_id)

@@ -30,6 +30,7 @@ from adapters.base import (
     ProtocolType,
 )
 from core.buffer import (
+    create_buffer_store,
     dispose_memory_db,
     get_buffer_backend,
     initialize_buffer_backend,
@@ -53,6 +54,7 @@ from core.llm_decipher import LLMDecipherService, get_llm_decipher
 from core.logging_config import get_log_level, setup_logging
 from core.modification import get_modification_engine
 from core.observability import (
+    MetricsRegistry,
     MetricsServer,
     build_tracer,
     get_tracer,
@@ -207,6 +209,7 @@ __all__ = [
     "main",
     "metrics_server",
     "orchestrator",
+    "refresh_runtime_gauges",
     "runtime_version",
     "tls_mitm_server",
     "updater_env",
@@ -655,6 +658,32 @@ async def _start_watchdog_and_scheduler(config: Config) -> None:
         logger.info("Connection watchdog disabled (config)")
 
 
+async def refresh_runtime_gauges(
+    db: DatabaseManager | None = None,
+    reg: MetricsRegistry | None = None,
+) -> None:
+    """Refresh the Prometheus gauges from live state.
+
+    ``ride_api_buffer_size_bytes`` reports the actual pending (unflushed)
+    buffer occupancy, not the configured capacity: it grows as pairs are
+    captured and falls on flush/delete. Defaults to the module-level
+    ``db_manager`` and ``metrics_registry`` so the scrape worker can call it
+    without arguments while tests can inject isolated instances.
+    """
+    db = db_manager if db is None else db
+    reg = metrics_registry if reg is None else reg
+    if db is None or reg is None:
+        return
+    try:
+        devices = await db.list_devices()
+        pending_bytes = await create_buffer_store(db).get_pending_bytes()
+    except Exception:
+        logger.exception("Metrics gauge refresh failed")
+        return
+    reg.device_count.set(len(devices))
+    reg.buffer_size_bytes.set(pending_bytes)
+
+
 async def _start_metrics_and_tracing(config: Config) -> None:
     """Start Prometheus metrics endpoint and OpenTelemetry tracing if enabled."""
     global metrics_server, _metrics_scrape_task, _otel_tracer  # noqa: PLW0603
@@ -663,22 +692,9 @@ async def _start_metrics_and_tracing(config: Config) -> None:
     if metrics_cfg.enabled:
         try:
 
-            async def _refresh_gauges() -> None:
-                if db_manager is None:
-                    return
-                try:
-                    devices = await db_manager.list_devices()
-                except Exception:
-                    logger.exception("Metrics gauge refresh failed")
-                    return
-                metrics_registry.device_count.set(len(devices))
-                metrics_registry.buffer_size_bytes.set(
-                    sum(d.get("context_buffer_size", 0) for d in devices)
-                )
-
             async def _scrape_worker() -> None:
                 while True:
-                    await _refresh_gauges()
+                    await refresh_runtime_gauges()
                     await asyncio.sleep(_METRICS_SCRAPE_INTERVAL)
 
             metrics_server = MetricsServer(metrics_cfg.port, metrics_cfg.path)
