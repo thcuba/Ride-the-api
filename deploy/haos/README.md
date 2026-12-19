@@ -9,6 +9,10 @@ Assistant and can be reached over the local network.
 2. Add `https://github.com/thcuba/Ride-the-api`
 3. Install **Ride-the-API** from the store, then start it.
 
+The repository metadata (`repository.yaml`) sits at the repository root because
+Supervisor only reads it there; the add-on icon (`icon.png`) lives beside
+`config.yaml` because Supervisor resolves it from the app folder.
+
 The add-on uses `host_network: true` because it has to bind the proxy port and,
 optionally, DNS. It is exposed in the sidebar through ingress on port 8911.
 
