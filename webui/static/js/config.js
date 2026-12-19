@@ -3,9 +3,8 @@
  * Main entrypoint for config.html: binds global keyboard navigation, unload protection, and initializes config loading.
  */
 
-function escapeHtml(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
+// escapeHtml() comes from common.js, loaded before this file: a local copy here
+// only shadowed the shared helper on window.
 
 // ── Global event handlers ───────────────────────────────────────────────────
 
@@ -41,9 +40,6 @@ document.addEventListener('keydown', (event) => {
     }
   }
 });
-
-// Global exports
-window.escapeHtml = escapeHtml;
 
 // Initial application load
 if (typeof loadConfig === 'function') {

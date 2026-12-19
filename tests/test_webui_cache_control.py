@@ -16,11 +16,14 @@ revalidation costs one conditional request, and a changed file is picked up at o
 from __future__ import annotations
 
 from http import HTTPStatus
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from core.server import app
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -29,20 +32,42 @@ def client() -> TestClient:
 
 
 def test_static_asset_is_served_revalidate(client: TestClient):
-    """A /static/ file carries the directive; the content is still the real one."""
+    """A /static/ file carries the directive and its content is the file on disk."""
     response = client.get("/static/js/dashboard.js")
 
     assert response.status_code == HTTPStatus.OK
     assert response.headers.get("cache-control") == "no-cache"
-    assert "function showToast" not in response.text or "common.js" in response.text
+    on_disk = (ROOT / "webui" / "static" / "js" / "dashboard.js").read_bytes().decode("utf-8")
+    assert response.text == on_disk
+    assert "async function errorFrom" in response.text
 
 
-def test_webui_page_is_served_revalidate(client: TestClient):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/static/app.css",
+        "/static/js/common.js",
+        "/static/js/patterns.js",
+        "/static/js/config.js",
+    ],
+)
+def test_every_static_asset_is_served_revalidate(client: TestClient, path: str):
+    """Not only dashboard.js: every static file, on GET and HEAD, is revalidated."""
+    for method in ("GET", "HEAD"):
+        response = client.request(method, path)
+
+        assert response.status_code == HTTPStatus.OK, f"{method} {path}"
+        assert response.headers.get("cache-control") == "no-cache", f"{method} {path}"
+        assert response.headers.get("x-content-type-options") == "nosniff"
+
+
+@pytest.mark.parametrize("path", ["/", "/patterns", "/patterns/dev-123", "/config", "/options"])
+def test_webui_pages_are_served_revalidate(client: TestClient, path: str):
     """The HTML pages are the same problem: their shell is cached with the assets."""
-    response = client.get("/")
+    response = client.get(path)
 
-    assert response.status_code == HTTPStatus.OK
-    assert response.headers.get("cache-control") == "no-cache"
+    assert response.status_code == HTTPStatus.OK, path
+    assert response.headers.get("cache-control") == "no-cache", path
 
 
 def test_unchanged_asset_still_answers_304(client: TestClient):
