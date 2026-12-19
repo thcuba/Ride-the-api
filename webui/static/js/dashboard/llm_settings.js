@@ -168,6 +168,8 @@ function renderLLMSettings(settings) {
 
 let savedLLMSettings = null;
 
+// Assigned on window here, not in the export block below: inline onchange
+// handlers call it by name.
 window.updateProfileStatusPill = function (safeKey, enabled) {
   const pill = document.getElementById('lpc-status-pill-' + safeKey);
   if (pill) {
@@ -537,7 +539,6 @@ window.loadLLMSettings = loadLLMSettings;
 window.renderLLMSettings = renderLLMSettings;
 window.updateLLMCardDirty = updateLLMCardDirty;
 window.renderLLMProfileCards = renderLLMProfileCards;
-window.updateProfileStatusPill = updateProfileStatusPill;
 window.onLLMDefaultChange = onLLMDefaultChange;
 window.addLLMProfile = addLLMProfile;
 window.deleteLLMProfile = deleteLLMProfile;

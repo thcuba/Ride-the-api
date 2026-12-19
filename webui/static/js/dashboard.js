@@ -30,23 +30,8 @@ function modeBadge(mode) {
   return `<span class="badge ${cls}">${mode}</span>`;
 }
 function shortId(id) { return id && id.length > 30 ? id.slice(0, 12) + '…' : id || 'unknown'; }
-function escapeHtml(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => (
-    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]
-  ));
-}
-function escapeJs(s) {
-  // Embed a string inside a single-quoted JS string in a double-quoted HTML
-  // attribute. `&` first to prevent entity smuggling, then guard against
-  // breaking out of the JS string or the HTML attribute.
-  return String(s ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '\\x3C')
-    .replace(/>/g, '\\x3E');
-}
+// escapeHtml() and escapeJs() are defined in common.js, loaded before this file:
+// keeping copies here only shadowed the shared versions on window.
 
 // ── SVG Icons ────────────────────────────────────────────────────────────────
 function deviceIcon() {
@@ -219,8 +204,6 @@ window.rateColor = rateColor;
 window.captureNote = captureNote;
 window.modeBadge = modeBadge;
 window.shortId = shortId;
-window.escapeHtml = escapeHtml;
-window.escapeJs = escapeJs;
 window.deviceIcon = deviceIcon;
 window.errorFrom = errorFrom;
 window.updateThemeToggleButton = updateThemeToggleButton;

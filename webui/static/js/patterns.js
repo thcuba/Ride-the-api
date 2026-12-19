@@ -11,56 +11,9 @@
   (function(){
     const deviceId = deviceIdFromPath(window.location.pathname);
   const cardsEl = document.getElementById('cards');
-  const toasts = document.getElementById('toasts');
 
-  function showToast(msg, type='info'){
-    const t = document.createElement('div');
-    const toastType = type || 'info';
-    t.className = 'toast ' + toastType;
-    const icons = { success: '✓', error: '✕', warning: '⚠', info: 'ℹ' };
-    const iconSpan = document.createElement('span');
-    iconSpan.className = 'toast-icon';
-    iconSpan.setAttribute('aria-hidden', 'true');
-    iconSpan.textContent = icons[toastType] || 'ℹ';
-    const textSpan = document.createElement('span');
-    textSpan.textContent = msg;
-    t.appendChild(iconSpan);
-    t.appendChild(textSpan);
-    toasts.appendChild(t);
-    setTimeout(()=> t.remove(), 4000);
-  }
-
-  function fallbackCopyText(text, onSuccess, onError) {
-    try {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.left = '-9999px';
-      ta.style.top = '-9999px';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(ta);
-      if (ok) onSuccess(); else onError();
-    } catch (e) {
-      onError();
-    }
-  }
-
-  function copyToClipboard(text, label) {
-    if (!text) return;
-    const onSuccess = () => showToast((label || 'Text') + ' copied to clipboard', 'success');
-    const onError = () => showToast('Failed to copy ' + (label || 'text'), 'error');
-
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(onSuccess).catch(() => {
-        fallbackCopyText(text, onSuccess, onError);
-      });
-    } else {
-      fallbackCopyText(text, onSuccess, onError);
-    }
-  }
+  // showToast(), copyToClipboard() and fallbackCopyText() come from common.js,
+  // loaded before this file. Local copies shadowed the shared helpers.
 
   function el(tag,attrs={},children=[]){ const e=document.createElement(tag); for(const k in attrs){ if(k==='html') e.innerHTML=attrs[k]; else e.setAttribute(k,attrs[k]); } (Array.isArray(children)?children:[children]).forEach(c=>{ if(typeof c==='string') e.appendChild(document.createTextNode(c)); else if(c) e.appendChild(c); }); return e; }
 
