@@ -53,19 +53,11 @@ function deviceIcon() {
   return '<svg class="icon-svg-sm" aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 }
 
-// ── Clipboard & Toast (shared from common.js) ───────────────────────────────
-function fallbackCopyText(text, onSuccess, onError) {
-  return window.fallbackCopyText ? window.fallbackCopyText(text, onSuccess, onError) : undefined;
-}
-
-function copyToClipboard(text, label) {
-  return window.copyToClipboard ? window.copyToClipboard(text, label) : undefined;
-}
-
-function showToast(msg, type) {
-  return window.showToast ? window.showToast(msg, type) : undefined;
-}
-
+// ── Clipboard & Toast ───────────────────────────────────────────────────────
+// Defined in common.js, which every page loads before this file. Re-declaring
+// them here as "return window.<same name>(...)" wrappers and then assigning
+// window.<name> = wrapper made each one call itself: RangeError on every toast
+// and every clipboard copy. Nothing to forward — use the shared one.
 
 // Extract a human-readable message from a failed fetch Response (or an Error).
 async function errorFrom(resOrErr, fallback) {
@@ -230,9 +222,6 @@ window.shortId = shortId;
 window.escapeHtml = escapeHtml;
 window.escapeJs = escapeJs;
 window.deviceIcon = deviceIcon;
-window.fallbackCopyText = fallbackCopyText;
-window.copyToClipboard = copyToClipboard;
-window.showToast = showToast;
 window.errorFrom = errorFrom;
 window.updateThemeToggleButton = updateThemeToggleButton;
 window.toggleTheme = toggleTheme;
