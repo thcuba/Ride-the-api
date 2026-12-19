@@ -483,7 +483,7 @@ This completely isolates learned patterns, preventing interference between diffe
 | **FieldMapping** | Field-to-field mapping between request and response. Supports transformations: `direct`, `enum` (with value map), `formula` (arithmetic expressions). |
 | **LLMContextBuffer** | Sliding window buffer of request/response pairs not yet sent to the LLM. Each entry has an estimated byte size and a `flushed` flag. |
 | **SessionCache** | Temporary cache for request/response correlation. Cleared after each buffer flush. |
-| **MatchStats** | Real-time statistics: total requests, local hits, cloud misses, errors, match rate percentage, patterns learned, current buffer size. |
+| **MatchStats** | Statistics: total requests, local hits, cloud misses, errors, match rate percentage, patterns learned, buffer size at the last flush/delete. Live pending occupancy (`current_buffer_size_bytes` in the stats API, `ride_api_buffer_size_bytes` gauge) is computed from the unflushed buffer rows, so it is accurate in both disk and RAM buffer backends. |
 | **InterceptedRequest** | Raw history of intercepted requests. Used for audit, debugging, and training on-device ML models. |
 
 ### 4.3 IP-based Routing

@@ -249,6 +249,44 @@ class SqlAlchemyBufferStore(BufferStore):
             stats = result.scalar_one_or_none()
             return stats.current_buffer_size_bytes if stats else 0
 
+    async def get_pending_bytes(self, device_id: str | None = None) -> int:
+        """Sum the estimated size of unflushed entries.
+
+        This is the real occupancy of the buffer (the counterpart of the
+        configured ``context_buffer_size`` capacity), read from the same rows
+        the buffer stores, so it is live in both disk and RAM modes. In disk
+        mode only devices with an existing database are inspected: a device
+        that never had traffic must not get a database created just to report
+        zero.
+        """
+        if self._device_ids is not None:
+            available = await self._device_ids()
+            if device_id is not None:
+                return await self._pending_sum(device_id) if device_id in available else 0
+            return sum([await self._pending_sum(candidate) for candidate in available])
+
+        async with self._session("") as session:
+            unflushed = LLMContextBuffer.flushed == False  # noqa: E712
+            stmt = select(func.coalesce(func.sum(LLMContextBuffer.estimated_size_bytes), 0)).where(
+                unflushed
+            )
+            if device_id is not None:
+                stmt = stmt.where(LLMContextBuffer.device_id == device_id)
+            result = await session.execute(stmt)
+            return int(result.scalar_one())
+
+    async def _pending_sum(self, device_id: str) -> int:
+        async with self._session(device_id) as session:
+            result = await session.execute(
+                select(func.coalesce(func.sum(LLMContextBuffer.estimated_size_bytes), 0)).where(
+                    and_(
+                        LLMContextBuffer.device_id == device_id,
+                        LLMContextBuffer.flushed == False,  # noqa: E712
+                    )
+                )
+            )
+            return int(result.scalar_one())
+
     async def clear_cache(self, device_id: str) -> None:
         async with self._session(device_id) as session:
             await session.execute(delete(SessionCache).where(SessionCache.device_id == device_id))

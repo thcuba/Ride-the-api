@@ -139,6 +139,7 @@ window.addEventListener('hashchange', function() {
   if (window.location.hash === '#llm-settings') { openLLMSettings(); }
 });
 setInterval(loadDevices, 8000);
+setInterval(refreshOpenDeviceStats, 10000);
 setInterval(loadTlsBar, 15000);
 setInterval(loadDnsDiscovery, 20000);
 setInterval(loadHub, 30000);
