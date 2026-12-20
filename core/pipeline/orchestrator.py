@@ -54,7 +54,9 @@ class LearningOrchestrator:
         self.buffer: dict[str, ContextBuffer] = {}
         self.engine: PatternEngine | None = None
         self.tracker: MatchRateTracker | None = None
+        # Legacy single-device alias, kept for callers that inject or inspect a pipeline.
         self.pipeline: LearningPipeline | None = None
+        self._pipelines: dict[str, LearningPipeline] = {}
         # Outlives pipeline rebuilds (buffer backend switch), see FlushCoordinator.
         self.flushes = FlushCoordinator()
 
@@ -185,6 +187,7 @@ class LearningOrchestrator:
         self.buffer.clear()
         # The lazy LearningPipeline captured its ContextBuffer at construction;
         # drop it too so a backend switch cannot keep writing to the stale store.
+        self._pipelines.clear()
         self.pipeline = None
 
     def rebind_buffer_store(self, store: BufferStore) -> None:
@@ -198,6 +201,7 @@ class LearningOrchestrator:
         for buffer in self.buffer.values():
             buffer.rebind_store(store)
         # The lazy pipeline captured the store at construction: rebuild it on next use.
+        self._pipelines.clear()
         self.pipeline = None
 
     async def prune_stores(self) -> int:
@@ -459,23 +463,45 @@ class LearningOrchestrator:
             "mode": "learning",
         }
 
-    async def _ensure_pipeline(self, device_id: str) -> LearningPipeline:
+    def _pipeline_for(self, device_id: str) -> LearningPipeline | None:
+        """The pipeline bound to this device, or a manually injected legacy one."""
+        mapped = self._pipelines.get(device_id)
+        if mapped is not None:
+            return mapped
+        if self.pipeline is not None and not any(
+            owned is self.pipeline for owned in self._pipelines.values()
+        ):
+            return self.pipeline
+        return None
+
+    async def _ensure_pipeline(
+        self, device_id: str, *, buffer_size: int | None = None
+    ) -> LearningPipeline:
         """Lazily build the LearningPipeline bound to this device's buffer."""
-        if not self.pipeline:
-            if self.llm_decipher is None:
-                raise RuntimeError("Orchestrator not initialized with LLM service")
-            if self.tracker is None:
-                raise RuntimeError("Orchestrator not initialized with match tracker")
-            buffer = await self.ensure_buffer(device_id)
-            self.pipeline = LearningPipeline(
-                self.db_manager,
-                self.llm_decipher,
-                buffer,
-                self.tracker,
-                self.engine,
-                flushes=self.flushes,
-            )
-        return self.pipeline
+        existing = self._pipeline_for(device_id)
+        if existing is not None:
+            return existing
+        if self.llm_decipher is None:
+            raise RuntimeError("Orchestrator not initialized with LLM service")
+        if self.tracker is None:
+            raise RuntimeError("Orchestrator not initialized with match tracker")
+        if buffer_size is None:
+            device = None
+            with contextlib.suppress(Exception):
+                device = await self.db_manager.get_device(device_id)
+            buffer_size = device.context_buffer_size if device is not None else 524288
+        buffer = await self.ensure_buffer(device_id, buffer_size=buffer_size)
+        pipeline = LearningPipeline(
+            self.db_manager,
+            self.llm_decipher,
+            buffer,
+            self.tracker,
+            self.engine,
+            flushes=self.flushes,
+        )
+        self._pipelines[device_id] = pipeline
+        self.pipeline = pipeline
+        return pipeline
 
     async def flush_and_learn(  # noqa: PLR0913
         self, device_id: str, pair_ids: list[int] | None = None, context_notes: str | None = None
@@ -528,9 +554,10 @@ class LearningOrchestrator:
         self, device_id: str, correlation_key: str, *, count_as_error: bool = True
     ) -> bool:
         """Discard a pending capture whose response will never be correlated."""
-        if not self.pipeline:
+        pipeline = self._pipeline_for(device_id)
+        if pipeline is None:
             return False
-        return await self.pipeline.discard_request(
+        return await pipeline.discard_request(
             device_id, correlation_key, count_as_error=count_as_error
         )
 
@@ -545,10 +572,11 @@ class LearningOrchestrator:
         correlation_key: str | None = None,
     ) -> dict:
         """Process a response from the cloud (for learning mode)."""
-        if not self.pipeline:
+        pipeline = self._pipeline_for(device_id)
+        if pipeline is None:
             return {"action": "ignored", "reason": "no_pipeline"}
 
-        pair = await self.pipeline.match_response(
+        pair = await pipeline.match_response(
             device_id, vendor, protocol, status_code, headers, body, correlation_key=correlation_key
         )
 
@@ -565,7 +593,7 @@ class LearningOrchestrator:
                 return {"action": "ignored", "reason": "device_not_found"}
 
         if device.mode == PipelineMode.LEARNING.value:
-            needs_flush = await self.pipeline.process_learning_pair(
+            needs_flush = await pipeline.process_learning_pair(
                 device_id, pair, device.context_buffer_size
             )
             return {
@@ -582,12 +610,90 @@ class LearningOrchestrator:
         # was forwarded (_handle_production/_handle_hybrid record it at
         # request time). Recording it again on the response would double-count
         # total_requests/cloud_misses and understate the real match rate.
-        pipeline = await self._ensure_pipeline(device_id)
         needs_flush = await pipeline.process_learning_pair(
             device_id, pair, device.context_buffer_size
         )
         return {
             "action": "learned_from_miss",
+            "pair_id": pair.pair_id,
+            "buffer_flushed": needs_flush,
+        }
+
+    async def capture_connector_exchange(self, exchange: Any) -> dict:  # noqa: ANN401
+        """Correlate a genuine connector request/reply exchange into the learning buffer.
+
+        The connector already received the robot's real reply: there was no cloud request to
+        forward and no local pattern verdict, so match-rate counters are deliberately untouched.
+        Passthrough devices stay passthrough. Everything else (learning, production and hybrid)
+        keeps the real exchange so it can be analysed and later served locally.
+        """
+        if self.tracker is None:
+            return {"action": "ignored", "reason": "not_initialized"}
+        device_id = str(exchange.device_id or "")
+        if not device_id:
+            return {"action": "ignored", "reason": "device_not_found"}
+        vendor = str(exchange.vendor or "unknown")
+        await self.db_manager.get_or_create_device(
+            device_id,
+            vendor,
+            device_type="vacuum",
+            name=str(exchange.name or device_id),
+        )
+        device = await self.db_manager.get_device(device_id)
+        if device is None:
+            return {"action": "ignored", "reason": "device_not_found"}
+        if device.mode == PipelineMode.PASSTHROUGH.value:
+            return {"action": "ignored", "reason": "passthrough"}
+
+        method = str(exchange.method or "exchange")[:16]
+        connector = str(exchange.connector or device_id)
+        path = f"/connector/{connector}/{method}"
+        request_headers = {"content-type": "application/json"}
+        response_headers = {"content-type": "application/json"}
+        code = exchange.response_code
+        status_code = 200 if code in (None, 0) else 400
+        enrichment = {
+            "source": "connector",
+            "connector": connector,
+            "transport": "mqtt" if str(exchange.protocol).endswith("-mqtt") else "native",
+        }
+        pipeline = await self._ensure_pipeline(device_id, buffer_size=device.context_buffer_size)
+        corr_key: str | None = None
+        try:
+            corr_key = await pipeline.register_request(
+                device_id,
+                vendor,
+                str(exchange.protocol or ""),
+                method,
+                path,
+                request_headers,
+                exchange.request,
+                {},
+                enrichment,
+            )
+            pair = await pipeline.match_response(
+                device_id,
+                vendor,
+                str(exchange.protocol or ""),
+                status_code,
+                response_headers,
+                exchange.response,
+                correlation_key=corr_key,
+                latency_ms=max(0.0, float(exchange.latency_ms or 0.0)),
+            )
+            if pair is None:
+                await pipeline.discard_request(device_id, corr_key, count_as_error=False)
+                return {"action": "ignored", "reason": "no_correlation"}
+            needs_flush = await pipeline.process_learning_pair(
+                device_id, pair, device.context_buffer_size
+            )
+        except Exception:
+            if corr_key is not None:
+                with contextlib.suppress(Exception):
+                    await pipeline.discard_request(device_id, corr_key, count_as_error=False)
+            raise
+        return {
+            "action": "buffered_for_learning",
             "pair_id": pair.pair_id,
             "buffer_flushed": needs_flush,
         }

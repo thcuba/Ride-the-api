@@ -706,3 +706,199 @@ def test_the_lock_is_not_held_while_waiting() -> None:
     thread.start()
     assert done.wait(5)
     thread.join()
+
+
+def _with_recorder(
+    *, profile: bool = False, **overrides: Any
+) -> tuple[MovaConnector, _FakeClient, list[Any]]:
+    """A connected robot whose replies are recorded from the first exchange onward."""
+    spec = _spec(profile_id="mova-dreame" if profile else "", **overrides)
+    client = _FakeClient(spec)
+    loaded = load_profile(profiles_dir() / "mova-dreame.json") if profile else None
+    connector = MovaConnector(spec, profile=loaded, client_factory=lambda _spec: client)
+    connector._client = client
+    client.on_connect = connector._on_connect
+    client.on_disconnect = connector._on_disconnect
+    client.on_message = connector._on_message
+    client.connect(client.spec.host, client.spec.port)
+    client.loop_start()
+    client.connect_ok()
+    captured: list[Any] = []
+    connector.set_exchange_recorder(captured.append)
+    return connector, client, captured
+
+
+def test_a_genuine_action_reply_is_recorded_with_its_request() -> None:
+    connector, client, captured = _with_recorder()
+    refused_code = 7
+    client.answer_code = refused_code
+
+    assert connector._handle_command("start", {"fan": "high"})[0] is CommandOutcome.REFUSED
+
+    assert len(captured) == 1
+    exchange = captured[0]
+    assert exchange.device_id == "robot-1"
+    assert exchange.vendor == "MOVA"
+    assert exchange.protocol == "mova-mqtt"
+    assert exchange.method == "action"
+    assert exchange.connector == connector.name
+    assert exchange.name == "Cucina"
+    assert exchange.model == "L10s"
+    assert exchange.latency_ms >= 0
+    assert exchange.response_code == refused_code
+    assert exchange.request == client.published[-1][1]
+    assert exchange.response["id"] == exchange.request["id"]
+    assert exchange.response["data"]["result"]["code"] == refused_code
+
+
+def test_a_property_write_through_the_profile_is_recorded() -> None:
+    connector, client, captured = _with_recorder(profile=True)
+
+    outcome, _message = connector._handle_command("set_mode", "mop")
+
+    assert outcome is CommandOutcome.OK
+    assert len(captured) == 1
+    exchange = captured[0]
+    assert exchange.method == "set_properties"
+    assert exchange.response_code == 0
+    assert exchange.request["params"][0]["value"] == "mop"
+
+
+def test_a_reply_without_a_verdict_is_recorded_without_a_code() -> None:
+    connector, client, captured = _with_recorder()
+    client.answer_data = {"acknowledged": "synthetic"}
+
+    outcome, message = connector._handle_command("start", None)
+
+    assert outcome is CommandOutcome.OK
+    assert message == "sent"
+    assert len(captured) == 1
+    assert captured[0].response_code is None
+    assert captured[0].response["data"] == {"acknowledged": "synthetic"}
+
+
+def test_the_connection_property_refresh_is_recorded() -> None:
+    connector, client = _connector()
+    connector._client = client
+    client.on_connect = connector._on_connect
+    client.on_disconnect = connector._on_disconnect
+    client.on_message = connector._on_message
+    captured: list[Any] = []
+    connector.set_exchange_recorder(captured.append)
+
+    client.connect_ok()
+
+    assert len(captured) == 1
+    assert captured[0].method == "get_properties"
+    assert captured[0].response_code == 0
+    assert client.published[-1][1]["method"] == "get_properties"
+
+
+def test_timeouts_failures_offline_and_unsolicited_pushes_are_not_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector, client, captured = _with_recorder()
+    client.silent = True
+    monkeypatch.setattr(mova_module, "REPLY_TIMEOUT", 0.05)
+
+    assert connector._handle_command("start", None)[0] is CommandOutcome.TIMEOUT
+
+    silent_publish = client.publish
+
+    def _explode(_topic: str, _payload: str, _qos: int = 0) -> None:
+        raise ConnectionError("synthetic transport failure")
+
+    client.publish = _explode  # type: ignore[method-assign]
+    assert connector._handle_command("start", None)[0] is CommandOutcome.ERROR
+    client.publish = silent_publish  # type: ignore[method-assign]
+
+    assert connector._handle_command("not_a_command", None)[0] is CommandOutcome.NOT_SUPPORTED
+    client.silent = False
+    _push(client, (2, 1, "idle"), (3, 1, 80))
+
+    offline, offline_client = _connector()
+    offline.set_exchange_recorder(captured.append)
+    assert offline._handle_command("start", None)[0] is CommandOutcome.OFFLINE
+    assert offline_client.published == []
+    assert captured == []
+
+
+def test_the_recorder_cannot_change_the_reply_and_failures_are_sanitized(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    connector, client, _captured = _with_recorder()
+    client.answer_data = {"nested": {"value": "synthetic-answer"}}
+
+    def _mutating_recorder(exchange: Any) -> None:
+        exchange.request["method"] = "changed"
+        exchange.response["data"]["nested"]["value"] = "changed"
+        exchange.response_code = -1
+
+    connector.set_exchange_recorder(_mutating_recorder)
+    outcome, message = connector._handle_command("start", None)
+    assert outcome is CommandOutcome.OK
+    assert message == "sent"
+    assert client.answer_data == {"nested": {"value": "synthetic-answer"}}
+    assert client.published[-1][1]["method"] == "action"
+
+    secret = "SYNTHETIC-CAPTURE-SECRET"
+
+    def _failing_recorder(_exchange: Any) -> None:
+        raise RuntimeError(secret)
+
+    connector.set_exchange_recorder(_failing_recorder)
+    with caplog.at_level("WARNING", logger="core.connectors.mova"):
+        outcome, message = connector._handle_command("start", None)
+    assert outcome is CommandOutcome.OK
+    assert message == "sent"
+    assert any(
+        "MOVA robot-1: exchange capture failed" in record.getMessage() for record in caplog.records
+    )
+    assert secret not in caplog.text
+
+    connector.set_exchange_recorder(None)
+    connector._handle_command("start", None)
+    assert not any("callback" in record.getMessage() for record in caplog.records)
+
+
+def test_detaching_stops_capture() -> None:
+    connector, _client, captured = _with_recorder()
+    connector._handle_command("start", None)
+    assert len(captured) == 1
+    connector.set_exchange_recorder(None)
+    connector._handle_command("start", None)
+    assert len(captured) == 1
+
+
+def test_out_of_order_replies_are_paired_with_their_own_requests() -> None:
+    connector, client, captured = _with_recorder()
+    client.silent = True
+    client.published.clear()
+    done = [threading.Event(), threading.Event()]
+
+    def _command(index: int) -> None:
+        connector._handle_command("start", {"index": index})
+        done[index].set()
+
+    threads = [threading.Thread(target=_command, args=(i,)) for i in range(2)]
+    for thread in threads:
+        thread.start()
+    assert done[0].wait(0.2) is False
+    assert done[1].wait(0.2) is False
+    assert len(client.published) == len(threads)
+    first_id = client.published[0][1]["id"]
+    second_id = client.published[1][1]["id"]
+    assert first_id != second_id
+    client.deliver({"id": second_id, "did": str(client.spec.did), "data": {"marker": second_id}})
+    assert done[1].wait(5)
+    client.deliver({"id": first_id, "did": str(client.spec.did), "data": {"marker": first_id}})
+    assert done[0].wait(5)
+    for thread in threads:
+        thread.join()
+
+    assert [exchange.response["id"] for exchange in captured] == [second_id, first_id]
+    assert all(
+        exchange.response["id"] == exchange.request["id"]
+        and exchange.response["data"]["marker"] == exchange.response["id"]
+        for exchange in captured
+    )
