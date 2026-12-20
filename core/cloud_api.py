@@ -35,6 +35,8 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from core.connectors.capture import CaptureRequest, ExchangeTracker
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -140,6 +142,9 @@ class PropertyCache:
                         self.update(item.get("siid"), item.get("piid"), item.get("value"))
 
 
+_NO_RESULT = object()
+
+
 class DeviceRelay:
     """Sends a call to the device and waits for its reply, once per request id."""
 
@@ -157,6 +162,43 @@ class DeviceRelay:
         # il dispositivo scarta i duplicati e il comando sparisce senza errore.
         self._mid_base = int(time.time()) * 1000
         self._connected = threading.Event()
+        self._stopping = threading.Event()
+        self._lifecycle_lock = threading.RLock()
+        self._capture: ExchangeTracker | None = None
+        self._owns_capture = False
+        self._thread: threading.Thread | None = None
+
+    def set_exchange_tracker(self, tracker: ExchangeTracker | None) -> None:
+        """Use a shared tracker or detach only this relay, without touching a shared sink."""
+        with self._lock:
+            previous = self._capture
+            owned = self._owns_capture
+            self._capture = tracker
+            self._owns_capture = False
+            if previous is not None and previous is not tracker:
+                previous.clear(self)
+                if owned:
+                    previous.set_recorder(None)
+            if tracker is not None:
+                tracker.clear(self)
+
+    def set_exchange_recorder(self, recorder: Any) -> None:
+        """Attach a private capture sink before start, or detach it when stopping."""
+        # Keep all replacements serialized with calls and replies through ``self._lock``.
+        if callable(recorder):
+            with self._lock:
+                current = self._capture
+                private = self._owns_capture and current is not None
+                if private and current is not None:
+                    current.set_recorder(recorder)
+                    return
+                tracker = ExchangeTracker(recorder)
+                self._capture = tracker
+                self._owns_capture = True
+                if current is not None:
+                    current.clear(self)
+            return
+        self.set_exchange_tracker(None)
 
     # ── connection ───────────────────────────────────────────────────────────────────────
 
@@ -164,27 +206,57 @@ class DeviceRelay:
         if not HAS_PAHO:
             logger.warning("Vendor cloud API needs paho-mqtt")
             return False
-        self._client = mqtt.Client(
-            mqtt.CallbackAPIVersion.VERSION2,
-            client_id=f"cloudapi-{self.device.device_id}",
-        )
-        self._client.on_connect = self._on_connect
-        self._client.on_message = self._on_message
-        try:
-            self._client.connect_async(
-                self.settings.relay_host, self.settings.relay_port, keepalive=30
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                logger.warning("Vendor cloud API: previous relay thread is still running")
+                return False
+            client = mqtt.Client(
+                mqtt.CallbackAPIVersion.VERSION2,
+                client_id=f"cloudapi-{self.device.device_id}",
             )
-            threading.Thread(
-                target=self._client.loop_forever, name="cloudapi-relay", daemon=True
-            ).start()
-        except Exception as exc:  # noqa: BLE001 - a relay must not take the API down
-            logger.warning("Vendor cloud API: relay connection failed: %s", exc)
-            return False
+            client.on_connect = self._on_connect
+            client.on_message = self._on_message
+            # Bound each connection attempt so stop() cannot wait on a black-holed broker
+            # for paho's five-second default; failed attempts are retried by loop_forever.
+            if hasattr(client, "connect_timeout"):
+                client.connect_timeout = 1.0
+            self._stopping.clear()
+            try:
+                client.connect_async(
+                    self.settings.relay_host, self.settings.relay_port, keepalive=30
+                )
+                thread = threading.Thread(
+                    target=self._run_client, args=(client,), name="cloudapi-relay", daemon=True
+                )
+                thread.start()
+            except Exception as exc:  # noqa: BLE001 - a relay must not take the API down
+                logger.warning("Vendor cloud API: relay connection failed (%s)", type(exc).__name__)
+                self._stopping.set()
+                with contextlib.suppress(Exception):
+                    client.disconnect()
+                self._client = None
+                self._thread = None
+                return False
+            if self._stopping.is_set():
+                return False
+            self._client = client
+            self._thread = thread
         return True
+
+    def _run_client(self, client: Any) -> None:
+        try:
+            client.loop_forever()
+        except Exception as exc:  # noqa: BLE001 - offline broker must not crash the thread
+            if not self._stopping.is_set():
+                logger.warning(
+                    "Vendor cloud API: relay connection stopped (%s)", type(exc).__name__
+                )
 
     def _on_connect(
         self, client: Any, _userdata: Any, _flags: Any, rc: Any, _props: Any = None
     ) -> None:
+        if self._stopping.is_set():
+            return
         if getattr(rc, "value", rc) != 0:
             logger.warning("Vendor cloud API: relay refused by the broker (%s)", rc)
             return
@@ -207,6 +279,14 @@ class DeviceRelay:
         with self._lock:
             waiter = self._pending.get(request_id)
             pending = list(self._pending)
+            tracker = self._capture
+            if tracker is not None and getattr(msg, "topic", None) == self.device.reply_topic:
+                tracker.resolve(
+                    self,
+                    reply_topic=msg.topic,
+                    request_id=request_id,
+                    reply=payload,
+                )
         logger.info(
             "Vendor cloud API: reply id=%r matched=%s in-flight=%s",
             request_id,
@@ -227,59 +307,147 @@ class DeviceRelay:
         ``request_id`` is the integration's id: the same id twice must not reach the hardware
         twice, because its HTTP client retries on timeout.
         """
+        if self._stopping.is_set():
+            raise TimeoutError("relay stopped")
         if self._client is None:
             raise TimeoutError("relay not started")
-        if not self._connected.wait(timeout=5.0):
+        if not self._wait_connected(timeout=5.0):
+            if self._stopping.is_set():
+                raise TimeoutError("relay stopped")
             raise TimeoutError("relay not connected to the broker")
 
+        cached, waiter = self._lookup_call(request_id)
+        if cached is not _NO_RESULT:
+            return cached
+        if waiter is None:
+            waiter, rid, tracker = self._claim_waiter(request_id)
+            if waiter.get("_owns_publish"):
+                waiter.pop("_owns_publish", None)
+                self._attempt_publish(method, params, rid, tracker)
+            return self._await_waiter(waiter, rid, method, timeout, closing_timeout=True)
+        return self._await_waiter(waiter, request_id, method, timeout, closing_timeout=False)
+
+    def _lookup_call(self, request_id: Any) -> tuple[Any, dict[str, Any] | None]:
         with self._lock:
+            if self._stopping.is_set() or self._client is None:
+                raise TimeoutError("relay stopped")
             if request_id is not None:
                 cached = self._results.get(request_id)
                 if cached is not None and time.time() - cached[0] < REPLAY_WINDOW:
                     logger.debug("Vendor cloud API: replaying result for id=%s", request_id)
-                    return cached[1]
+                    return cached[1], None
                 # A retry of an in-flight id waits on that call instead of sending a second one.
-                waiter = self._pending.get(request_id)
-            else:
-                waiter = None
+                return _NO_RESULT, self._pending.get(request_id)
+            return _NO_RESULT, None
 
-        if waiter is None:
+    def _claim_waiter(self, request_id: Any) -> tuple[dict[str, Any], Any, ExchangeTracker | None]:
+        with self._lock:
+            if self._stopping.is_set() or self._client is None:
+                raise TimeoutError("relay stopped")
+            if request_id is not None:
+                waiter = self._pending.get(request_id)
+                if waiter is not None:
+                    return waiter, request_id, None
             self._sequence += 1
             rid = request_id if request_id is not None else self._sequence
             # created matters: a waiter outlives its own timeout on purpose
-            waiter = {"event": threading.Event(), "result": None, "created": time.time()}
+            waiter = {
+                "event": threading.Event(),
+                "result": None,
+                "created": time.time(),
+                "_owns_publish": True,
+            }
+            self._pending[rid] = waiter
+            return waiter, rid, self._capture
+
+    def _attempt_publish(
+        self,
+        method: str,
+        params: Any,
+        rid: Any,
+        tracker: ExchangeTracker | None,
+    ) -> None:
+        envelope = self._make_envelope(method, params, rid)
+        token = None
+        started = time.monotonic()
+        if tracker is not None:
+            details = CaptureRequest(
+                device_id=self.device.device_id,
+                reply_topic=self.device.reply_topic,
+                request_id=rid,
+                method=str(method or ""),
+                request=envelope,
+                protocol="cloud-api-mqtt",
+                connector="cloud-api",
+                name=self.device.name,
+                model=self.device.model,
+            )
             with self._lock:
-                self._pending[rid] = waiter
-            try:
-                self._publish_call(method, params, rid)
-            except Exception as exc:  # noqa: BLE001
-                with self._lock:
-                    self._pending.pop(rid, None)
-                raise TimeoutError(f"publish failed: {exc}") from exc
-            finished = waiter["event"].wait(timeout=timeout or self.settings.command_timeout)
-            if not finished:
+                # Serialize slot creation with detach: a stale tracker must not gain a slot.
+                if self._stopping.is_set():
+                    raise TimeoutError("relay stopped")
+                if self._capture is tracker:
+                    token = tracker.reserve(self, details)
+                else:
+                    tracker = None
+        elif self._stopping.is_set():
+            raise TimeoutError("relay stopped")
+        accepted = False
+        try:
+            self._send_envelope(method, rid, envelope)
+            accepted = True
+        except Exception as exc:  # noqa: BLE001
+            with self._lock:
+                failed_waiter = self._pending.pop(rid, None)
+            if failed_waiter is not None:
+                failed_waiter["error"] = "publish failed"
+                failed_waiter["event"].set()
+            logger.warning(
+                "Vendor cloud API: publish failed for id=%s (%s)", rid, type(exc).__name__
+            )
+            raise TimeoutError("publish failed") from exc
+        finally:
+            if tracker is not None:
+                if accepted:
+                    tracker.confirm(token, started=started)
+                else:
+                    tracker.cancel(token)
+
+    def _await_waiter(
+        self,
+        waiter: dict[str, Any],
+        rid: Any,
+        method: str,
+        timeout: float | None,
+        *,
+        closing_timeout: bool,
+    ) -> Any:
+        wait_s = timeout or self.settings.command_timeout
+        if not waiter["event"].wait(wait_s):
+            if closing_timeout:
                 # Keep the call in flight. The device may answer just after we gave up, and the
                 # integration retries the *same* id when its own client times out: that retry
                 # must attach to this call, not send the command to the hardware a second time.
-                raise TimeoutError(
-                    f"no reply to {method} within {timeout or self.settings.command_timeout}s"
-                )
-            result = waiter["result"]
-            with self._lock:
-                self._pending.pop(rid, None)
-                self._results[rid] = (time.time(), result)
-                self._prune()
-            return result
-
-        finished = waiter["event"].wait(timeout=timeout or self.settings.command_timeout)
-        if not finished:
+                raise TimeoutError(f"no reply to {method} within {wait_s}s")
             raise TimeoutError("the in-flight call did not finish")
+        if waiter.get("error") is not None:
+            raise TimeoutError(waiter["error"])
         result = waiter["result"]
         with self._lock:
-            self._pending.pop(request_id, None)
-            self._results[request_id] = (time.time(), result)
-            self._prune()
+            self._pending.pop(rid, None)
+            if not self._stopping.is_set():
+                self._results[rid] = (time.time(), result)
+                self._prune()
         return result
+
+    def _wait_connected(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while not self._stopping.is_set():
+            if self._connected.wait(timeout=min(0.05, max(0.0, deadline - time.monotonic()))):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+        return False
 
     def _prune(self) -> None:
         now = time.time()
@@ -288,34 +456,82 @@ class DeviceRelay:
         ]:
             self._results.pop(key, None)
 
-    def _publish_call(self, method: str, params: Any, request_id: Any) -> None:
+    def _make_envelope(self, method: str, params: Any, request_id: Any) -> dict[str, Any]:
         """The device expects a flat envelope: ``data`` is for the other direction."""
-        self._messages += 1
-        envelope = {
-            "mid": self._mid_base + self._messages,
+        with self._lock:
+            self._messages += 1
+            mid = self._mid_base + self._messages
+        return {
+            "mid": mid,
             "did": self.device.numeric_id,
             "id": request_id,
             "method": method,
             "params": params,
             "from": "userIot",
         }
+
+    def _send_envelope(self, method: str, request_id: Any, envelope: dict[str, Any]) -> None:
+        client = self._client
+        if client is None or self._stopping.is_set():
+            raise RuntimeError("relay stopped")
         logger.info(
             "Vendor cloud API: relay %s (id=%s) to %s",
             method,
             request_id,
             self.device.control_topic,
         )
-        self._client.publish(
+        info = client.publish(
             self.device.control_topic, json.dumps(envelope, separators=(",", ":")), qos=1
         )
+        if not _publish_accepted(info):
+            raise RuntimeError("broker refused the publish")
+
+    def _publish_call(self, method: str, params: Any, request_id: Any) -> None:
+        self._send_envelope(method, request_id, self._make_envelope(method, params, request_id))
 
     def stop(self) -> None:
-        if self._client is not None:
-            with contextlib.suppress(Exception):
-                self._client.disconnect()
+        with self._lifecycle_lock:
+            with self._lock:
+                self._stopping.set()
+                self._connected.clear()
+                pending = list(self._pending.values())
+                self._pending.clear()
+            for waiter in pending:
+                if waiter.get("error") is None:
+                    waiter["error"] = "relay stopped"
+                waiter["event"].set()
+            self.set_exchange_tracker(None)
+            client = self._client
+            if client is not None:
+                # Manual loop_forever threads ignore paho's public loop_stop(); they exit on
+                # the terminate flag once the socket is closed.
+                if hasattr(client, "_thread_terminate"):
+                    client._thread_terminate = True  # noqa: SLF001
+                with contextlib.suppress(Exception):
+                    client.disconnect()
+                if hasattr(client, "_sock_close"):
+                    with contextlib.suppress(Exception):
+                        client._sock_close()  # noqa: SLF001
+            thread = self._thread
+            if (
+                thread is not None
+                and thread.is_alive()
+                and thread is not threading.current_thread()
+            ):
+                thread.join(timeout=2.0)
+            if thread is None or not thread.is_alive():
+                self._thread = None
+                self._client = None
 
 
 # ── HTTP: the vendor's shapes ───────────────────────────────────────────────────────────
+
+
+def _publish_accepted(info: Any) -> bool:
+    """A publish is eligible for capture only when the broker did not refuse it."""
+    rc = getattr(info, "rc", 0) if info is not None else 0
+    rc = getattr(rc, "value", rc)
+    return rc == 0
 
 
 def _ok(data: Any = None) -> dict[str, Any]:
@@ -495,7 +711,7 @@ class CloudApiRoutes:
         try:
             result = await asyncio.to_thread(self.relay.call, method, params, request_id)
         except TimeoutError as exc:
-            logger.warning("Vendor cloud API: command %s failed: %s", method, exc)
+            logger.warning("Vendor cloud API: command %s failed (%s)", method, type(exc).__name__)
             # Il messaggio dell'eccezione resta nel log; al dispositivo basta la categoria.
             return JSONResponse(_fail("command timed out"))
         if method == "get_properties":
@@ -547,14 +763,24 @@ def build_app(settings: CloudApiSettings, relay: DeviceRelay | None) -> FastAPI:
     return CloudApiRoutes(settings, relay).build()
 
 
-async def start_cloud_api(settings: CloudApiSettings) -> Any:
+async def start_cloud_api(settings: CloudApiSettings, *, capture: Any = None) -> Any:
     """Run the API with uvicorn on its own port, TLS if a certificate is configured."""
     relay = None
     if settings.devices:
         relay = DeviceRelay(settings, settings.devices[0])
-        if not relay.start():
+        if capture is not None:
+            if isinstance(capture, ExchangeTracker):
+                relay.set_exchange_tracker(capture)
+            else:
+                relay.set_exchange_recorder(capture)
+        try:
+            started = relay.start()
+        except Exception:
+            relay.stop()
+            raise
+        if not started:
+            relay.stop()
             relay = None
-    app = build_app(settings, relay)
     config_kwargs: dict[str, Any] = {
         "host": settings.host,
         "port": settings.port,
@@ -564,7 +790,14 @@ async def start_cloud_api(settings: CloudApiSettings) -> Any:
     if settings.cert_file and settings.key_file:
         config_kwargs["ssl_certfile"] = settings.cert_file
         config_kwargs["ssl_keyfile"] = settings.key_file
-    server = uvicorn.Server(uvicorn.Config(app, **config_kwargs))
+    try:
+        app = build_app(settings, relay)
+        server = uvicorn.Server(uvicorn.Config(app, **config_kwargs))
+    except Exception:
+        if relay is not None:
+            relay.stop()
+        raise
+    server.capture_relay = relay  # type: ignore[attr-defined]
     logger.info(
         "Vendor cloud API: listening on %s:%d%s (%d device(s))",
         settings.host,

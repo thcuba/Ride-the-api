@@ -9,11 +9,14 @@ one is not an error message, it is a different command.
 from __future__ import annotations
 
 import json
+import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from core.config import HomeAssistantConfig, HomeAssistantDeviceConfig
+from core.connectors.capture import ExchangeTracker
 from core.device_catalog import CommandOutcome, configure_catalog, get_catalog
 from core.homeassistant_bridge import (
     DEFAULT_COMMANDS,
@@ -26,13 +29,13 @@ from core.homeassistant_bridge import (
 
 def _bridge(**device_overrides: Any) -> HomeAssistantBridge:
     settings = HomeAssistantSettings(
-        host="ha.local", username="rideapi", password="x", node_id="ride_the_api"
+        host="ha.local", username="synthetic-user", password="x", node_id="ride_the_api"
     )
     spec = DeviceSpec(
-        device_id="852498922",
-        name="MOVA E30 Ultra",
-        uid="RZ585968",
-        model="dreame.vacuum.r2427a",
+        device_id="123456789",
+        name="Synthetic Vacuum",
+        uid="RZ000001",
+        model="synthetic.vacuum.s1",
         region="eu",
         **device_overrides,
     )
@@ -43,10 +46,10 @@ def test_discovery_document_points_at_our_topics() -> None:
     bridge = _bridge()
     document = bridge.discovery_document()
 
-    assert document["unique_id"] == "ride_the_api_852498922"
+    assert document["unique_id"] == "ride_the_api_123456789"
     assert document["state_topic"] == bridge.state_topic()
     assert document["command_topic"] == bridge.command_topic()
-    assert document["device"]["model"] == "dreame.vacuum.r2427a"
+    assert document["device"]["model"] == "synthetic.vacuum.s1"
     # The entity must be reachable in HA's own vocabulary, not the vendor's.
     assert "start" in document["supported_features"]
     assert document["fan_speed_list"]
@@ -54,9 +57,9 @@ def test_discovery_document_points_at_our_topics() -> None:
 
 def test_topics_follow_the_device_not_a_guess() -> None:
     bridge = _bridge()
-    assert bridge.discovery_topic() == "homeassistant/vacuum/ride_the_api_852498922/config"
-    assert bridge.device.status_topic == "/status/852498922/RZ585968/dreame.vacuum.r2427a/eu/"
-    assert bridge.device.control_topic == "/ctrl/852498922/"
+    assert bridge.discovery_topic() == "homeassistant/vacuum/ride_the_api_123456789/config"
+    assert bridge.device.status_topic == "/status/123456789/RZ000001/synthetic.vacuum.s1/eu/"
+    assert bridge.device.control_topic == "/ctrl/123456789/"
 
 
 def test_state_is_folded_from_properties_changed() -> None:
@@ -66,9 +69,9 @@ def test_state_is_folded_from_properties_changed() -> None:
         "data": {
             "method": "properties_changed",
             "params": [
-                {"did": "852498922", "siid": 3, "piid": 1, "value": 87},
-                {"did": "852498922", "siid": 4, "piid": 1, "value": "cleaning"},
-                {"did": "852498922", "siid": 1, "piid": 5, "value": "R2427A483EU5576801"},
+                {"did": "123456789", "siid": 3, "piid": 1, "value": 87},
+                {"did": "123456789", "siid": 4, "piid": 1, "value": "cleaning"},
+                {"did": "123456789", "siid": 1, "piid": 5, "value": "SYNTHETIC0000001"},
             ],
         },
     }
@@ -78,6 +81,108 @@ def test_state_is_folded_from_properties_changed() -> None:
     assert bridge.state["state"] == "cleaning"
     # siid 1/piid 5 is the serial: not mapped, so it must not leak into the entity state.
     assert "serial_number" not in bridge.state
+
+
+@pytest.mark.usefixtures("catalog")
+def test_ha_bridge_captures_confirmed_exact_reply_once() -> None:
+    bridge = _bridge()
+    local = _FakeClient()
+    bridge._local = local
+    captured: list[Any] = []
+
+    def answer(topic: str, payload: str, qos: int = 0) -> Any:
+        assert qos == 1
+        if topic == bridge.device.control_topic:
+            request_id = json.loads(payload)["id"]
+            bridge._on_local_message(
+                local,
+                None,
+                SimpleNamespace(
+                    topic=bridge.device.reply_topic,
+                    payload=json.dumps(
+                        {
+                            "id": request_id,
+                            "data": {"id": request_id, "result": [{"code": 0}]},
+                        }
+                    ).encode(),
+                ),
+            )
+        return SimpleNamespace(rc=0)
+
+    local.publish = answer
+    bridge.set_exchange_recorder(captured.append)
+    assert bridge.read_properties() is True
+    assert bridge.handle_command("start") is True
+    assert [item.request["method"] for item in captured] == ["get_properties", "action"]
+    assert captured[0].response_code == 0
+    assert captured[0].device_id == "123456789"
+    bridge._on_local_message(
+        local,
+        None,
+        SimpleNamespace(
+            topic=bridge.device.reply_topic,
+            payload=b'{"id": 99, "data": {"id": 99, "result": "unsolicited"}}',
+        ),
+    )
+    assert len(captured) == 2
+
+
+@pytest.mark.usefixtures("catalog")
+def test_ha_bridge_ignores_refused_publish_and_clears_on_stop() -> None:
+    bridge = _bridge()
+    local = _FakeClient()
+    bridge._local = local
+    captured: list[Any] = []
+    bridge.set_exchange_recorder(captured.append)
+    local.publish = lambda *_a, **_kw: SimpleNamespace(rc=1)
+    assert bridge.send_action(2, 1) is False
+    bridge._on_local_message(
+        local,
+        None,
+        SimpleNamespace(
+            topic=bridge.device.reply_topic,
+            payload=b'{"id": 1, "data": {"id": 1, "result": "refused"}}',
+        ),
+    )
+    assert captured == []
+    bridge.set_exchange_tracker(None)
+    local.publish = lambda *_a, **_kw: SimpleNamespace(rc=0)
+    assert bridge.send_action(2, 1) is True
+    bridge._on_local_message(
+        local,
+        None,
+        SimpleNamespace(
+            topic=bridge.device.reply_topic,
+            payload=b'{"id": 2, "data": {"id": 2, "result": "detached"}}',
+        ),
+    )
+    assert captured == []
+
+
+def test_ha_failed_start_releases_private_sink_and_preserves_shared_sink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[Any] = []
+    bridge = _bridge()
+    bridge.set_exchange_recorder(captured.append)
+    private_tracker = bridge._capture
+    assert private_tracker is not None
+    original_start = threading.Thread.start
+
+    def fail_start(self: threading.Thread) -> None:  # noqa: ARG001 - instance method hook
+        raise RuntimeError("synthetic thread failure")
+
+    monkeypatch.setattr(threading.Thread, "start", fail_start)
+    assert bridge.start() is False
+    assert bridge._capture is None
+    assert private_tracker._recorder is None
+
+    shared = ExchangeTracker(captured.append)
+    bridge.set_exchange_tracker(shared)
+    assert bridge.start() is False
+    assert bridge._capture is None
+    assert shared._recorder is not None
+    monkeypatch.setattr(threading.Thread, "start", original_start)
 
 
 def test_unchanged_state_reports_no_change() -> None:
@@ -133,10 +238,10 @@ def test_config_defaults_keep_the_bridge_off() -> None:
 
 def test_device_config_carries_the_model_facts() -> None:
     device = HomeAssistantDeviceConfig(
-        device_id="852498922",
+        device_id="123456789",
         name="E30",
-        uid="RZ585968",
-        model="dreame.vacuum.r2427a",
+        uid="RZ000001",
+        model="synthetic.vacuum.s1",
         region="eu",
         state_properties={"3.1": "battery_level"},
         commands={"start": {"siid": 2, "aiid": 1}},
@@ -157,16 +262,16 @@ def test_device_config_carries_the_model_facts() -> None:
 def test_discovery_document_is_json_serialisable() -> None:
     """HA receives a JSON document, not a Python repr."""
     document = _bridge().discovery_document()
-    assert json.loads(json.dumps(document))["device"]["name"] == "MOVA E30 Ultra"
+    assert json.loads(json.dumps(document))["device"]["name"] == "Synthetic Vacuum"
 
 
 def test_the_entity_has_no_name_of_its_own() -> None:
     """Con un nome sia sull'entita' sia sul device, HA li concatena e l'entita' finisce
-    chiamata "MOVA E30 Ultra MOVA E30 Ultra". Senza, prende il nome del device."""
+    chiamata "Synthetic Vacuum Synthetic Vacuum". Senza, prende il nome del device."""
     document = _bridge().discovery_document()
     assert "name" not in document
     assert document["has_entity_name"] is True
-    assert document["device"]["name"] == "MOVA E30 Ultra"
+    assert document["device"]["name"] == "Synthetic Vacuum"
 
 
 class _FakeClient:
@@ -193,8 +298,8 @@ def test_local_connect_subscribes_to_state_and_replies() -> None:
     client = _FakeClient()
     bridge._on_local_connect(client, None, None, 0)
     assert client.subscribed == [
-        "/status/852498922/RZ585968/dreame.vacuum.r2427a/eu/",
-        "/recv/852498922/RZ585968/dreame.vacuum.r2427a/eu/",
+        "/status/123456789/RZ000001/synthetic.vacuum.s1/eu/",
+        "/recv/123456789/RZ000001/synthetic.vacuum.s1/eu/",
     ]
 
 
@@ -204,13 +309,13 @@ def test_ha_connect_publishes_discovery_state_and_subscribes_to_commands() -> No
     client = _FakeClient()
     bridge._on_ha_connect(client, None, None, 0)
     topics = [topic for topic, _payload, _qos, _retain in client.published]
-    assert "homeassistant/vacuum/ride_the_api_852498922/config" in topics
-    assert "homeassistant/vacuum/ride_the_api_852498922/state" in topics
-    assert "homeassistant/vacuum/ride_the_api_852498922/availability" in topics
-    assert client.subscribed == ["homeassistant/vacuum/ride_the_api_852498922/command"]
+    assert "homeassistant/vacuum/ride_the_api_123456789/config" in topics
+    assert "homeassistant/vacuum/ride_the_api_123456789/state" in topics
+    assert "homeassistant/vacuum/ride_the_api_123456789/availability" in topics
+    assert client.subscribed == ["homeassistant/vacuum/ride_the_api_123456789/command"]
     # la discovery va ritenuta, altrimenti l'entita' sparisce al riavvio di HA
     retained = {topic for topic, _p, _q, retain in client.published if retain}
-    assert "homeassistant/vacuum/ride_the_api_852498922/config" in retained
+    assert "homeassistant/vacuum/ride_the_api_123456789/config" in retained
 
 
 def test_a_command_reaches_the_device_control_topic() -> None:
@@ -219,7 +324,7 @@ def test_a_command_reaches_the_device_control_topic() -> None:
     bridge._local = local
     assert bridge.handle_command("start") is True
     topic, payload, qos, _retain = local.published[0]
-    assert topic == "/ctrl/852498922/"
+    assert topic == "/ctrl/123456789/"
     assert qos == 1
     body = json.loads(payload)
     # flat: il wrapper "data" appartiene alla direzione opposta e il device non lo riconosce
@@ -227,7 +332,7 @@ def test_a_command_reaches_the_device_control_topic() -> None:
     assert body["method"] == "action"
     assert body["params"] == {"siid": 2, "aiid": 1, "in": []}
     assert body["from"] == "userIot"
-    assert body["did"] == 852498922
+    assert body["did"] == 123456789
     assert body["id"] == 1
     # mid derivato dal tempo: un contatore che riparte da 1 a ogni processo collide con
     # quello degli altri publisher e il device ignora il comando
@@ -264,12 +369,12 @@ def test_a_reply_from_the_device_updates_the_state() -> None:
     bridge = _bridge()
     reply = {
         "id": 9101,
-        "did": 852498922,
+        "did": 123456789,
         "data": {
             "id": 9101,
             "result": [
-                {"siid": 3, "did": "852498922", "piid": 1, "value": 100, "code": 0},
-                {"siid": 4, "did": "852498922", "piid": 1, "value": 14, "code": 0},
+                {"siid": 3, "did": "123456789", "piid": 1, "value": 100, "code": 0},
+                {"siid": 4, "did": "123456789", "piid": 1, "value": 14, "code": 0},
             ],
         },
     }
@@ -290,9 +395,9 @@ def catalog(tmp_path: Any) -> Any:
 def test_the_bridge_registers_the_device_in_the_catalog() -> None:
     """Se il dispositivo vive solo nel bridge, esiste solo per Home Assistant."""
     _bridge()._register_in_catalog()
-    device = get_catalog().get("852498922")
+    device = get_catalog().get("123456789")
     assert device is not None
-    assert device.name == "MOVA E30 Ultra"
+    assert device.name == "Synthetic Vacuum"
     capabilities = device.to_dict()["capabilities"]
     assert "cleaning_control" in capabilities
     assert "fan_speed_control" in capabilities
@@ -306,7 +411,7 @@ def test_a_catalog_command_takes_the_same_path_as_a_ha_command() -> None:
     local = _FakeClient()
     bridge._local = local
     bridge._register_in_catalog()
-    outcome, _message = get_catalog().command("852498922", "start")
+    outcome, _message = get_catalog().command("123456789", "start")
     assert outcome is CommandOutcome.OK
     body = json.loads(local.published[0][1])
     assert body["params"]["siid"] == 2
@@ -322,6 +427,6 @@ def test_the_state_reaches_the_catalog_with_standard_names() -> None:
         {"data": {"method": "properties_changed", "params": [{"siid": 3, "piid": 1, "value": 87}]}}
     )
     bridge.publish_state()
-    device = get_catalog().get("852498922")
+    device = get_catalog().get("123456789")
     assert device is not None
     assert device.state["battery"] == 87

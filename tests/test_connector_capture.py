@@ -26,7 +26,7 @@ from core.buffer import (
 )
 from core.buffer import switch_backend as switch_buffer_backend
 from core.connectors.base import ConnectorExchange
-from core.connectors.capture import ConnectorCaptureBridge
+from core.connectors.capture import CaptureRequest, ConnectorCaptureBridge, ExchangeTracker
 from core.connectors.mova import MovaConnector, MovaRobotSpec
 from core.cycle_history import configure_cycle_store
 from core.database import DatabaseManager, SessionCache
@@ -647,6 +647,107 @@ async def test_a_full_capture_queue_drops_without_blocking_and_warns_once(
     }
 
 
+def _tracker_details(request_id: Any = 7) -> Any:
+    return CaptureRequest(
+        device_id=DEVICE,
+        reply_topic="/recv/synthetic/",
+        request_id=request_id,
+        method="action",
+        request={"id": request_id, "method": "action"},
+        protocol="homeassistant-mqtt",
+        connector="homeassistant",
+    )
+
+
+def test_exchange_tracker_requires_confirmed_publish_and_exact_typed_reply() -> None:
+    captured: list[ConnectorExchange] = []
+    tracker = ExchangeTracker(captured.append)
+    owner = object()
+    token = tracker.reserve(owner, _tracker_details(7))
+    assert token is not None
+    tracker.resolve(
+        owner,
+        reply_topic="/recv/synthetic/",
+        request_id="7",
+        reply={"id": "7", "data": {"result": "wrong type"}},
+    )
+    tracker.resolve(
+        owner,
+        reply_topic="/status/synthetic/",
+        request_id=7,
+        reply={"id": 7, "data": {"result": "wrong topic"}},
+    )
+    assert captured == []
+    tracker.confirm(token)
+    tracker.resolve(
+        owner,
+        reply_topic="/recv/synthetic/",
+        request_id=7,
+        reply={"id": 7, "data": {"result": "held"}},
+    )
+    assert [item.response["data"]["result"] for item in captured] == ["held"]
+    tracker.resolve(
+        owner,
+        reply_topic="/recv/synthetic/",
+        request_id=7,
+        reply={"id": 7, "data": {"result": "duplicate"}},
+    )
+    assert len(captured) == 1
+
+
+def test_exchange_tracker_holds_reply_until_confirm_or_drops_on_cancel() -> None:
+    captured: list[ConnectorExchange] = []
+    tracker = ExchangeTracker(captured.append)
+    owner = object()
+    first = tracker.reserve(owner, _tracker_details(11))
+    assert first is not None
+    tracker.resolve(
+        owner,
+        reply_topic="/recv/synthetic/",
+        request_id=11,
+        reply={"id": 11, "data": {"result": "synchronous"}},
+    )
+    assert captured == []
+    tracker.confirm(first)
+    assert [item.request["id"] for item in captured] == [11]
+    second = tracker.reserve(owner, _tracker_details(12))
+    assert second is not None
+    tracker.resolve(
+        owner,
+        reply_topic="/recv/synthetic/",
+        request_id=12,
+        reply={"id": 12, "data": {"result": "refused"}},
+    )
+    tracker.cancel(second)
+    assert [item.request["id"] for item in captured] == [11]
+
+
+def test_exchange_tracker_deduplicates_overlap_but_keeps_distinct_replies() -> None:
+    captured: list[ConnectorExchange] = []
+    tracker = ExchangeTracker(captured.append, duplicate_window=10.0)
+    first_owner, second_owner = object(), object()
+    first = tracker.reserve(first_owner, _tracker_details(21))
+    second = tracker.reserve(second_owner, _tracker_details(21))
+    assert first is not None
+    assert second is not None
+    tracker.confirm(first)
+    tracker.confirm(second)
+    reply = {"id": 21, "data": {"result": "same"}}
+    tracker.resolve(first_owner, reply_topic="/recv/synthetic/", request_id=21, reply=reply)
+    tracker.resolve(second_owner, reply_topic="/recv/synthetic/", request_id=21, reply=reply)
+    assert len(captured) == 1
+    third = tracker.reserve(first_owner, _tracker_details(22))
+    assert third is not None
+    tracker.confirm(third)
+    tracker.resolve(
+        first_owner,
+        reply_topic="/recv/synthetic/",
+        request_id=22,
+        reply={"id": 22, "data": {"result": "different"}},
+    )
+    assert [item.request["id"] for item in captured] == [21, 22]
+
+
 class _LifecycleConnector:
     name = "synthetic-lifecycle"
 
@@ -701,6 +802,8 @@ async def test_server_attaches_capture_before_start_and_drains_on_shutdown(
         assert events == ["attach", "start", "detach", "stop"]
         assert connector.stop_recorder is None
         assert server_module.connectors == []
+        assert server_module.connector_capture is bridge
+        await server_module._drain_capture()
         assert server_module.connector_capture is None
         assert (
             connector.start_recorder(
@@ -726,3 +829,40 @@ async def test_server_attaches_capture_before_start_and_drains_on_shutdown(
         assert "mova-late" not in [d["device_id"] for d in await db_manager.list_devices()]
     finally:
         await server_module._stop_connectors()
+        await server_module._drain_capture()
+
+
+@pytest.mark.asyncio
+async def test_failed_connector_start_does_not_close_shared_capture(
+    orchestrator, monkeypatch
+) -> None:
+    events: list[str] = []
+    first = _LifecycleConnector(events, _exchange("mova-first", request={"method": "action"}))
+
+    class _FailingConnector(_LifecycleConnector):
+        def start(self) -> None:
+            self.events.append("start-failed")
+            raise RuntimeError("synthetic start failure")
+
+    second = _FailingConnector(events, _exchange("mova-second", request={"method": "action"}))
+    monkeypatch.setattr(server_module, "orchestrator", orchestrator)
+    monkeypatch.setattr(server_module, "connectors", [])
+    monkeypatch.setattr(server_module, "connector_capture", None)
+    monkeypatch.setattr(connectors_package, "build_connectors", lambda _section: [first, second])
+    try:
+        await server_module._start_connectors(SimpleNamespace(connectors=object()))
+        bridge = server_module.connector_capture
+        assert isinstance(bridge, ConnectorCaptureBridge)
+        assert server_module.connectors == [first]
+        assert second.recorder is None
+        assert events == ["attach", "start", "attach", "start-failed", "detach", "stop"]
+        assert first.recorder is not None
+        assert first.recorder(
+            _exchange("mova-after-failure", request={"method": "action", "params": ["ok"]})
+        )
+        await server_module._stop_connectors()
+        await server_module._drain_capture()
+        assert bridge.stats()["captured"] == len([first, second])
+    finally:
+        await server_module._stop_connectors()
+        await server_module._drain_capture()

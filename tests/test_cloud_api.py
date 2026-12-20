@@ -18,19 +18,24 @@ import asyncio
 import json
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import paho.mqtt.client as mqtt
 import pytest
 from fastapi.testclient import TestClient
 
+import core.cloud_api as cloud_module
 from core.cloud_api import (
     CloudApiDevice,
     CloudApiSettings,
     DeviceRelay,
     PropertyCache,
     build_app,
+    start_cloud_api,
 )
+from core.connectors.capture import CaptureRequest, ExchangeTracker
 
 
 class FakeRelay:
@@ -50,9 +55,9 @@ class FakeRelay:
 
 
 DEVICE = CloudApiDevice(
-    device_id="852498922",
-    uid="RZ585968",
-    model="dreame.vacuum.r2427a",
+    device_id="123456789",
+    uid="RZ000001",
+    model="synthetic.vacuum.s1",
     region="eu",
     name="E30",
     ver="4.3.9_1539",
@@ -61,7 +66,7 @@ DEVICE = CloudApiDevice(
 
 def _client(relay: Any = None, **overrides: Any) -> TestClient:
     settings = CloudApiSettings(
-        broker_host="192.168.178.200",
+        broker_host="192.0.2.10",
         broker_port=19973,
         devices=[DEVICE],
         **overrides,
@@ -88,8 +93,8 @@ def test_device_list_carries_the_fields_the_integration_needs() -> None:
     body = _client().post("/dreame-user-iot/iotuserbind/device/listV2").json()
     record = body["data"]["page"]["records"][0]
     assert body["code"] == 0
-    assert record["model"] == "dreame.vacuum.r2427a"
-    assert record["did"] == 852498922
+    assert record["model"] == "synthetic.vacuum.s1"
+    assert record["did"] == 123456789
     assert record["mac"]
     assert record["customName"]
 
@@ -98,36 +103,36 @@ def test_device_info_sends_the_integration_to_our_broker() -> None:
     """Il bindDomain è il nostro broker: così lo stato arriva senza traduzioni."""
     record = (
         _client()
-        .post("/dreame-user-iot/iotuserbind/device/info", json={"did": "852498922"})
+        .post("/dreame-user-iot/iotuserbind/device/info", json={"did": "123456789"})
         .json()["data"]
     )
-    assert record["bindDomain"] == "192.168.178.200:19973"
+    assert record["bindDomain"] == "192.0.2.10:19973"
 
 
 def test_master_uid_is_the_uid_the_device_publishes_with() -> None:
     """Con un uid diverso l'integrazione si iscrive a un topic che nessuno scrive."""
     record = _client().post("/dreame-user-iot/iotuserbind/device/info").json()["data"]
-    assert record["masterUid"] == "RZ585968"
-    assert record["model"] == "dreame.vacuum.r2427a"
+    assert record["masterUid"] == "RZ000001"
+    assert record["model"] == "synthetic.vacuum.s1"
 
 
 def test_iot_id_is_a_json_string() -> None:
     record = _client().post("/dreame-user-iot/iotuserbind/device/info").json()["data"]
-    assert json.loads(record["property"])["iotId"] == "852498922-local"
+    assert json.loads(record["property"])["iotId"] == "123456789-local"
 
 
 def test_otc_info_reports_the_firmware_we_saw() -> None:
-    body = _client().post("/dreame-user-iot/iotstatus/devOTCInfo", json={"did": "852498922"}).json()
+    body = _client().post("/dreame-user-iot/iotstatus/devOTCInfo", json={"did": "123456789"}).json()
     assert body["data"]["otcInfo"]["params"]["fw_ver"] == "4.3.9_1539"
 
 
 def test_send_command_relays_method_and_params() -> None:
     relay = FakeRelay(result=[{"siid": 2, "piid": 1, "code": 0}])
     body = {
-        "did": "852498922",
+        "did": "123456789",
         "id": 57,
         "data": {
-            "did": "852498922",
+            "did": "123456789",
             "id": 57,
             "method": "action",
             "params": {"siid": 2, "aiid": 1, "in": []},
@@ -170,13 +175,13 @@ def test_props_asks_the_device_and_fills_gaps_from_the_cache() -> None:
     relay.cache.update(4, 1, 14)
     answer = (
         _client(relay)
-        .post("/dreame-user-iot/iotstatus/props", json={"did": "852498922", "keys": ["3.1", "4.1"]})
+        .post("/dreame-user-iot/iotstatus/props", json={"did": "123456789", "keys": ["3.1", "4.1"]})
         .json()
     )
     values = {(item["siid"], item["piid"]): item["value"] for item in answer["data"]}
     assert values[(3, 1)] == 100  # dal dispositivo
     assert values[(4, 1)] == 14  # dalla cache
-    assert relay.calls[0][1][0]["did"] == 852498922
+    assert relay.calls[0][1][0]["did"] == 123456789
 
 
 def test_props_without_a_relay_is_empty_not_invented() -> None:
@@ -185,7 +190,7 @@ def test_props_without_a_relay_is_empty_not_invented() -> None:
 
 
 def test_history_is_empty_until_the_event_store_exists() -> None:
-    answer = _client().post("/dreame-user-iot/iotstatus/history", json={"did": "852498922"}).json()
+    answer = _client().post("/dreame-user-iot/iotstatus/history", json={"did": "123456789"}).json()
     assert answer["data"] == {"list": []}
 
 
@@ -216,11 +221,15 @@ def test_unknown_endpoints_answer_the_generic_empty_envelope() -> None:
 
 
 class FakeMqtt:
-    def __init__(self) -> None:
+    def __init__(self, rc: int = 0) -> None:
         self.published: list[tuple[str, str, int]] = []
+        self.rc = rc
 
-    def publish(self, topic: str, payload: str, qos: int = 0) -> None:
+    def publish(self, topic: str, payload: str, qos: int = 0) -> Any:
+        if self.rc:
+            return SimpleNamespace(rc=self.rc)
         self.published.append((topic, payload, qos))
+        return SimpleNamespace(rc=0)
 
     def disconnect(self) -> None:
         pass
@@ -239,12 +248,12 @@ def test_the_command_envelope_is_flat() -> None:
     relay._publish_call("action", {"siid": 2, "aiid": 1, "in": []}, 57)
     topic, payload, qos = relay._client.published[0]
     body = json.loads(payload)
-    assert topic == "/ctrl/852498922/"
+    assert topic == "/ctrl/123456789/"
     assert qos == 1
     assert "data" not in body
     assert body["method"] == "action"
     assert body["from"] == "userIot"
-    assert body["did"] == 852498922
+    assert body["did"] == 123456789
     assert body["id"] == 57
     # mid su base temporale: ripartire da 1 collide con gli altri publisher e il device
     # scarta il comando come duplicato, senza dire niente
@@ -271,12 +280,13 @@ def test_a_repeated_id_is_sent_to_the_hardware_once() -> None:
     assert len(relay._client.published) == 1  # una sola pubblicazione
 
 
-def _message(payload: dict[str, Any]) -> Any:
+def _message(payload: dict[str, Any], topic: str | None = None) -> Any:
     class Msg:
-        def __init__(self, body: dict[str, Any]) -> None:
+        def __init__(self, body: dict[str, Any], msg_topic: str | None) -> None:
             self.payload = json.dumps(body).encode()
+            self.topic = msg_topic
 
-    return Msg(payload)
+    return Msg(payload, topic)
 
 
 def test_the_reply_updates_the_property_cache() -> None:
@@ -368,10 +378,168 @@ def test_a_timed_out_command_does_not_echo_the_exception_text() -> None:
 
     class _LeakyRelay(FakeRelay):
         def call(self, *_args: Any, **_kwargs: Any) -> Any:
-            raise TimeoutError("broker 192.168.178.200:19973 closed while waiting")
+            raise TimeoutError("broker 192.0.2.10:19973 closed while waiting")
 
     body = {"id": 9, "data": {"id": 9, "method": "action", "params": {}}}
     answer = _client(_LeakyRelay()).post("/dreame-iot-com-192/device/sendCommand", json=body).json()
     assert answer["code"] == -1
     assert answer["msg"] == "command timed out"
-    assert "192.168.178.200" not in json.dumps(answer)
+    assert "192.0.2.10" not in json.dumps(answer)
+
+
+def _details(relay: DeviceRelay, request_id: Any) -> CaptureRequest:
+    return CaptureRequest(
+        device_id=relay.device.device_id,
+        reply_topic=relay.device.reply_topic,
+        request_id=request_id,
+        method="action",
+        request={"id": request_id, "method": "action"},
+        protocol="cloud-api-mqtt",
+        connector="cloud-api",
+    )
+
+
+def test_cloud_relay_captures_only_accepted_correlated_replies() -> None:
+    relay = _relay()
+    captured: list[Any] = []
+    relay.set_exchange_recorder(captured.append)
+    reply_topic = relay.device.reply_topic
+    relay._on_message(
+        None,
+        None,
+        _message({"id": 100, "data": {"id": 100, "result": "unsolicited"}}, reply_topic),
+    )
+    assert captured == []
+
+    def reply(_topic: str, raw: str, qos: int = 0) -> Any:
+        assert qos == 1
+        request_id = json.loads(raw)["id"]
+        relay._on_message(
+            None,
+            None,
+            _message({"id": request_id, "data": {"id": request_id, "result": "ok"}}, reply_topic),
+        )
+        return SimpleNamespace(rc=0)
+
+    relay._client.publish = reply
+    assert relay.call("action", {"siid": 2, "aiid": 1}, 101) == "ok"
+    assert [item.request["id"] for item in captured] == [101]
+    assert captured[0].response["data"]["result"] == "ok"
+
+    relay._client = FakeMqtt(rc=1)
+    with pytest.raises(TimeoutError, match="publish failed"):
+        relay.call("action", {}, 102)
+    relay._on_message(
+        None, None, _message({"id": 102, "data": {"id": 102, "result": "late"}}, reply_topic)
+    )
+    assert [item.request["id"] for item in captured] == [101]
+
+
+def test_cloud_stop_refuses_new_calls_and_wakes_blocked_callers() -> None:
+    relay = _relay()
+    relay._client.publish = lambda *_a, **_kw: SimpleNamespace(rc=0)
+    outcomes: list[BaseException | str] = []
+
+    def caller() -> None:
+        try:
+            outcomes.append(relay.call("action", {}, 201, timeout=5.0))
+        except BaseException as exc:  # noqa: BLE001 - surface the caller's exact failure
+            outcomes.append(exc)
+
+    waiting = threading.Thread(target=caller)
+    waiting.start()
+    deadline = time.monotonic() + 2.0
+    while 201 not in relay._pending and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert 201 in relay._pending
+    relay.stop()
+    waiting.join(timeout=2.0)
+    assert not waiting.is_alive()
+    assert len(outcomes) == 1
+    assert isinstance(outcomes[0], TimeoutError)
+    assert str(outcomes[0]) == "relay stopped"
+    with pytest.raises(TimeoutError, match="relay stopped"):
+        relay.call("action", {}, 202)
+
+
+def test_cloud_stop_detaches_capture_and_ignores_late_replies() -> None:
+    relay = _relay()
+    captured: list[Any] = []
+    tracker = ExchangeTracker(captured.append)
+    relay.set_exchange_tracker(tracker)
+    token = tracker.reserve(relay, _details(relay, 301))
+    assert token is not None
+    tracker.confirm(token)
+    relay._on_message(
+        None,
+        None,
+        _message({"id": 301, "data": {"id": 301, "result": "late"}}, relay.device.reply_topic),
+    )
+    assert len(captured) == 1
+    relay.stop()
+    relay._on_message(
+        None,
+        None,
+        _message({"id": 301, "data": {"id": 301, "result": "again"}}, relay.device.reply_topic),
+    )
+    assert len(captured) == 1
+    relay._client = FakeMqtt()
+    relay._connected.set()
+    with pytest.raises(TimeoutError, match="relay stopped"):
+        relay.call("action", {}, 302)
+
+
+def test_cloud_offline_paho_start_and_stop_exit_bounded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = CloudApiSettings(relay_host="192.0.2.10", relay_port=1)
+
+    original_client = mqtt.Client
+
+    def client_factory(*args: Any, **kwargs: Any) -> mqtt.Client:
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_module.mqtt, "Client", client_factory)
+    relay = DeviceRelay(settings, DEVICE)
+    started = time.monotonic()
+    assert relay.start() is True
+    try:
+        time.sleep(0.1)
+        relay.stop()
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.5
+        assert relay._thread is None
+        assert relay._client is None
+    finally:
+        relay.stop()
+
+
+def test_cloud_start_cleans_up_relay_when_server_construction_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[DeviceRelay] = []
+
+    class _BrokenServer:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("synthetic failure")
+
+    def fake_start(self: DeviceRelay) -> bool:  # noqa: ARG001 - instance method hook
+        return True
+
+    def fake_stop(self: DeviceRelay) -> None:
+        stopped.append(self)
+
+    monkeypatch.setattr(DeviceRelay, "start", fake_start)
+    monkeypatch.setattr(DeviceRelay, "stop", fake_stop)
+    monkeypatch.setattr(cloud_module.uvicorn, "Server", _BrokenServer)
+
+    async def scenario() -> None:
+        with pytest.raises(RuntimeError, match="synthetic failure") as error:
+            await start_cloud_api(
+                CloudApiSettings(host="192.0.2.10", broker_host="192.0.2.10", devices=[DEVICE]),
+                capture=ExchangeTracker(),
+            )
+        assert type(error.value) is RuntimeError
+
+    asyncio.run(scenario())
+    assert len(stopped) == 1
