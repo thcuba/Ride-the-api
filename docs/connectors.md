@@ -195,29 +195,39 @@ and credited in `THIRD_PARTY_NOTICES.md`.
 
 ### Capture into the learning buffer
 
-A robot we talk to directly never sends a cloud request, so there was nothing for the proxy's
-learning buffer to correlate. The MOVA connector now hands each genuine request/reply exchange — an
-action, a property write from the profile, or the property refresh at connection — to a bounded
-background bridge. The orchestrator stores it as a correlated pair on that device, with the raw
-MQTT method and reply body. Refused replies (`code != 0`) are kept as status `400`, accepted and
-verdict-less replies as `200`. This is learning capture, not proxied traffic: per-device match-rate
-counters are left untouched, and a device in `passthrough` mode is not captured.
+Commands sent through the Home Assistant bridge, the vendor cloud relay, and the MOVA/Dreame
+connector can all feed the learning buffer. These are exchanges initiated by Ride-the-API or its
+consumers, not proxied cloud traffic. The orchestrator stores each accepted exchange as a
+correlated pair on that device, with the raw MQTT protocol, method, and reply body. Refused replies
+(`code != 0`) are kept as status `400`, accepted and verdict-less replies as `200`. Per-device
+match-rate counters are left untouched, and a device in `passthrough` mode is not captured.
 
-- **Only real answers count.** A timeout, a transport error, an offline or unsupported command,
-  and unsolicited `properties_changed` pushes are not exchanges and are never buffered.
-- **Capture never breaks a command.** The robot's network thread only enqueues; one daemon worker
-  writes to the database on the application loop. The queue is bounded, and when full it drops
-  exchanges with a sanitized warning instead of growing or blocking the robot.
+- **Only confirmed exchanges count.** A request is eligible only after the broker accepts its QoS 1
+  publish. A refused publish, timeout, transport error, offline or unsupported command, or
+  unsolicited state push is never buffered. A refusal also cancels any reply that arrived while the
+  publish was being acknowledged.
+- **Replies must match exactly.** Capture requires both the device's reply topic and the exact typed
+  request ID; a message on another topic or with a different ID, including a late reply to a failed
+  or finished request, cannot complete an exchange. Home Assistant and the cloud relay share
+  correlation for the same device, so overlapping delivery of the same reply is deduplicated while
+  genuinely distinct replies remain distinct. Each exchange is claimed at most once.
+- **Capture never breaks a command.** Network threads only reserve, confirm, or resolve metadata;
+  one daemon worker writes accepted exchanges to the database on the application loop. The queue is
+  bounded, and when full it drops exchanges with a sanitized warning instead of growing or blocking
+  device traffic.
 - **Secrets are redacted before persistence.** Request and response copies pass through the same
   credential redaction as proxy captures before entering the buffer or the session cache; the raw
-  reply returned to the command handler is not modified. Capture warnings carry no payloads.
+  reply returned to the device or caller is not modified. Capture warnings and error reporting carry
+  no payloads or credentials.
 - **Each device has its own buffer and pipeline.** Live occupancy shows up in device stats
   (`current_buffer_size_bytes`) and in the `ride_api_buffer_size_bytes` gauge, and survives a
   buffer backend switch between `disk` and `memory`.
-- **Shutdown drains what was accepted.** Connectors detach capture and stop before the bridge
-  closes and the database is released.
+- **Lifecycle ownership is isolated.** Stopping or detaching one producer clears only its pending
+  correlation and does not disable the shared sink for other producers. A connector that fails to
+  start is removed without closing shared capture. On shutdown, producers stop and detach, then the
+  bridge drains accepted exchanges while the application loop and database are still available.
 
-The wiring is covered by unit and integration tests against a fake broker. End-to-end capture on
-real robot hardware still requires `connectors.mova` to be enabled and connected (with the broker
-password supplied through the environment, so it is never in the configuration file), and has not
-yet been verified on a real robot.
+Automated unit and integration tests cover these paths against fake brokers and clients for Home
+Assistant, the cloud relay, MOVA and connector lifecycle handling. No end-to-end verification on
+real robot, Home Assistant OS, or Raspberry Pi hardware has been performed for this capture path,
+so do not treat the tests as evidence that a particular deployment has already filled its buffer.

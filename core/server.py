@@ -9,6 +9,7 @@ Intercepts device traffic, learns protocol via LLM, serves responses locally.
 from __future__ import annotations
 
 import asyncio  # noqa: TC003
+import contextlib
 import json
 import logging
 import os
@@ -285,8 +286,10 @@ auto_switch_scheduler: AutoSwitchScheduler | None = None
 tls_frontend: TLSFrontend | None = None
 homeassistant_bridges: list[HomeAssistantBridge] = []
 cloud_api_server: Any = None
+cloud_api_task: asyncio.Task[Any] | None = None
 connectors: list[Any] = []
 connector_capture: Any = None
+exchange_tracker: Any = None
 
 metrics_server: MetricsServer | None = None
 
@@ -473,6 +476,38 @@ async def _start_tls_frontend_service(config: Config) -> None:
         logger.exception("Failed to start TLS frontend; pinned devices stay on their cloud")
 
 
+async def _ensure_capture_bridge() -> Any:
+    """Create the shared learning-capture bridge lazily, once producers exist."""
+    global connector_capture  # noqa: PLW0603
+    if connector_capture is None and orchestrator is not None:
+        from core.connectors.capture import ConnectorCaptureBridge  # noqa: PLC0415
+
+        connector_capture = ConnectorCaptureBridge(orchestrator, asyncio.get_running_loop())
+    return connector_capture
+
+
+async def _ensure_exchange_tracker() -> Any:
+    """Shared by HA and cloud producers so the same real reply is learned once."""
+    global exchange_tracker  # noqa: PLW0603
+    bridge = await _ensure_capture_bridge()
+    if exchange_tracker is None and bridge is not None:
+        from core.connectors.capture import ExchangeTracker  # noqa: PLC0415
+
+        exchange_tracker = ExchangeTracker(bridge.submit)
+    return exchange_tracker
+
+
+def _attach_capture(producer: Any, tracker: Any = None) -> None:
+    if tracker is not None:
+        attach_tracker = getattr(producer, "set_exchange_tracker", None)
+        if callable(attach_tracker):
+            attach_tracker(tracker)
+            return
+    attach = getattr(producer, "set_exchange_recorder", None)
+    if connector_capture is not None and callable(attach):
+        attach(connector_capture.submit)
+
+
 async def _start_homeassistant_bridges(config: Config) -> None:
     """Expose intercepted devices to Home Assistant over MQTT discovery.
 
@@ -514,10 +549,17 @@ async def _start_homeassistant_bridges(config: Config) -> None:
             **overrides,
         )
         bridge = HomeAssistantBridge(settings, spec)
+        tracker = await _ensure_exchange_tracker()
+        _attach_capture(bridge, tracker)
         try:
             if bridge.start():
                 homeassistant_bridges.append(bridge)
+            else:
+                bridge.set_exchange_tracker(None)
         except Exception:
+            bridge.set_exchange_tracker(None)
+            with contextlib.suppress(Exception):
+                bridge.stop()
             logger.exception(
                 "Failed to start the Home Assistant bridge for %s", device_config.device_id
             )
@@ -529,7 +571,7 @@ async def _start_connectors(config: Config) -> None:
     Non bloccante: un connettore che non trova il suo dispositivo registra l'errore e gli altri
     partono lo stesso.
     """
-    global connectors, connector_capture  # noqa: PLW0603
+    global connectors  # noqa: PLW0603
 
     section = getattr(config, "connectors", None)
     if section is None:
@@ -539,30 +581,30 @@ async def _start_connectors(config: Config) -> None:
     built = build_connectors(section)
     if not built:
         return
-    if orchestrator is not None:
-        from core.connectors.capture import ConnectorCaptureBridge  # noqa: PLC0415
-
-        connector_capture = ConnectorCaptureBridge(orchestrator, asyncio.get_running_loop())
-    connectors = built
+    await _ensure_capture_bridge()
+    active: list[Any] = []
+    connectors = active
     for connector in built:
-        attach = getattr(connector, "set_exchange_recorder", None)
-        if connector_capture is not None and callable(attach):
-            attach(connector_capture.submit)
+        _attach_capture(connector)
         try:
             connector.start()
-            logger.info("Connector %s started", connector.name)
         except Exception:
             logger.exception("Connector %s failed to start", connector.name)
+            detach = getattr(connector, "set_exchange_recorder", None)
+            if callable(detach):
+                with contextlib.suppress(Exception):
+                    detach(None)
+            with contextlib.suppress(Exception):
+                connector.stop()
+        else:
+            active.append(connector)
+            logger.info("Connector %s started", connector.name)
 
 
 async def _stop_connectors() -> None:
-    """Detach learning capture, stop connector threads, then drain accepted exchanges."""
-    global connectors, connector_capture  # noqa: PLW0603
-
-    built = connectors
-    bridge = connector_capture
-    connectors = []
-    connector_capture = None
+    """Detach and stop connectors without closing the shared capture sink."""
+    built = list(connectors)
+    connectors.clear()
     for connector in built:
         detach = getattr(connector, "set_exchange_recorder", None)
         if callable(detach):
@@ -574,6 +616,18 @@ async def _stop_connectors() -> None:
             connector.stop()
         except Exception:
             logger.exception("Connector %s failed to stop", connector.name)
+
+
+async def _drain_capture() -> None:
+    """Finalize the shared sink after every producer has stopped, while the loop is alive."""
+    global connector_capture, exchange_tracker  # noqa: PLW0603
+    tracker = exchange_tracker
+    bridge = connector_capture
+    exchange_tracker = None
+    connector_capture = None
+    if tracker is not None:
+        with contextlib.suppress(Exception):
+            tracker.set_recorder(None)
     if bridge is not None:
         try:
             await bridge.aclose()
@@ -581,18 +635,70 @@ async def _stop_connectors() -> None:
             logger.exception("Connector capture failed to drain")
 
 
+async def _stop_homeassistant_bridges() -> None:
+    """Detach learning capture, stop bridge threads, and clear pending correlations."""
+    built = list(homeassistant_bridges)
+    homeassistant_bridges.clear()
+    for bridge in built:
+        try:
+            bridge.set_exchange_tracker(None)
+        except Exception:
+            logger.exception("Home Assistant bridge failed to detach capture")
+        try:
+            bridge.stop()
+        except Exception:
+            logger.exception("Home Assistant bridge failed to stop")
+
+
+async def _stop_cloud_api_service() -> None:
+    """Stop the HTTP server and relay before draining learning capture."""
+    global cloud_api_server, cloud_api_task  # noqa: PLW0603
+    server = cloud_api_server
+    task = cloud_api_task
+    cloud_api_server = None
+    cloud_api_task = None
+    if server is not None:
+        try:
+            server.should_exit = True
+        except Exception:
+            logger.exception("Vendor cloud API failed to signal shutdown")
+    if task is not None:
+        if not task.done():
+            try:
+                await asyncio.wait_for(task, timeout=5.0)
+            except (TimeoutError, asyncio.CancelledError):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            except Exception:
+                logger.exception("Vendor cloud API server stopped with an error")
+        else:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                task.result()
+    if server is not None:
+        relay = getattr(server, "capture_relay", None)
+        if relay is not None:
+            try:
+                relay.set_exchange_tracker(None)
+                relay.stop()
+            except Exception:
+                logger.exception("Vendor cloud API relay failed to stop")
+
+
 async def _start_cloud_api_service(config: Config) -> None:
     """Serve the vendor HTTP API that integrations expect from a cloud.
 
     Runs after the protocol servers: the relay inside it sends commands on the local broker.
     """
-    global cloud_api_server  # noqa: PLW0603
+    global cloud_api_server, cloud_api_task  # noqa: PLW0603
 
     section = getattr(config, "cloud_api", None)
     if section is None or not getattr(section, "enabled", False):
         return
     if not section.devices:
         logger.warning("cloud_api.enabled is set but no device is listed: nothing to serve")
+        return
+    if cloud_api_server is not None or cloud_api_task is not None:
+        logger.warning("Vendor cloud API is already running")
         return
     settings = CloudApiSettings(
         host=section.host,
@@ -618,11 +724,20 @@ async def _start_cloud_api_service(config: Config) -> None:
             for device_config in section.devices
         ],
     )
+    tracker = await _ensure_exchange_tracker()
+    server = None
     try:
-        server = await start_cloud_api(settings)
+        server = await start_cloud_api(settings, capture=tracker)
         cloud_api_server = server
-        asyncio.create_task(server.serve())
+        cloud_api_task = asyncio.create_task(server.serve())
     except Exception:
+        if cloud_api_server is server:
+            cloud_api_server = None
+        relay = getattr(server, "capture_relay", None)
+        if relay is not None:
+            with contextlib.suppress(Exception):
+                relay.set_exchange_tracker(None)
+                relay.stop()
         logger.exception("Failed to start the vendor cloud API; integrations will stay offline")
 
 
@@ -836,9 +951,12 @@ async def _shutdown_services() -> None:
         except Exception as e:
             logger.error("Error stopping connection watchdog: %s", e)  # noqa: TRY400
 
-    await _shutdown_network_servers()
-
+    await _stop_cloud_api_service()
+    await _stop_homeassistant_bridges()
     await _stop_connectors()
+    await _drain_capture()
+
+    await _shutdown_network_servers()
 
     if orchestrator:
         try:

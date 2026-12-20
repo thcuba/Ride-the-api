@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from adapters.base.models import DeviceCapability
+from core.connectors.capture import CaptureRequest, ExchangeTracker
 
 logger = logging.getLogger(__name__)
 
@@ -108,10 +109,101 @@ class HomeAssistantBridge:
         self._local: Any = None
         self._threads: list[threading.Thread] = []
         self._running = False
+        self._lifecycle_lock = threading.RLock()
+        self._stop_poll = threading.Event()
         self._command_sequence = 0
         self._message_sequence = 0
         self._mid_base = int(time.time()) * 1000
+        self._sequence_lock = threading.Lock()
+        self._capture: ExchangeTracker | None = None
+        self._owns_capture = False
         self.state: dict[str, Any] = {}
+
+    def _next_request_id(self) -> int:
+        with self._sequence_lock:
+            self._command_sequence += 1
+            return self._command_sequence
+
+    def _next_mid(self) -> int:
+        with self._sequence_lock:
+            self._message_sequence += 1
+            return self._mid_base + self._message_sequence
+
+    def _reserve_capture(
+        self, method: str, request_id: int, body: dict[str, Any]
+    ) -> tuple[ExchangeTracker, int | None, float] | None:
+        started = time.monotonic()
+        details = CaptureRequest(
+            device_id=self.device.device_id,
+            reply_topic=self.device.reply_topic,
+            request_id=request_id,
+            method=method,
+            request=body,
+            protocol="homeassistant-mqtt",
+            connector="homeassistant",
+            name=self.device.name,
+            model=self.device.model,
+        )
+        with self._sequence_lock:
+            tracker = self._capture
+            if tracker is None:
+                return None
+            # Keep detach serialized with slot creation, so a late publish cannot add a slot
+            # after the bridge has moved on.
+            token = tracker.reserve(self, details)
+        return tracker, token, started
+
+    @staticmethod
+    def _finish_capture(
+        reserved: tuple[ExchangeTracker, int | None, float] | None, accepted: bool
+    ) -> None:
+        if reserved is None:
+            return
+        tracker, token, started = reserved
+        if token is None:
+            return
+        if accepted:
+            tracker.confirm(token, started=started)
+        else:
+            tracker.cancel(token)
+
+    def set_exchange_tracker(self, tracker: ExchangeTracker | None) -> None:
+        """Attach a shared tracker or detach only this bridge, without touching the sink."""
+        with self._sequence_lock:
+            previous = self._capture
+            owned = self._owns_capture
+            self._capture = tracker
+            self._owns_capture = False
+            self._release_capture_locked(previous, tracker, owned)
+
+    def _release_capture_locked(
+        self,
+        previous: ExchangeTracker | None,
+        replacement: ExchangeTracker | None,
+        owned: bool,
+    ) -> None:
+        # Called under the sequence lock: detach is ordered with slot reservation and publish.
+        if previous is not None and previous is not replacement:
+            previous.clear(self)
+            if owned:
+                previous.set_recorder(None)
+        if replacement is not None:
+            replacement.clear(self)
+
+    def set_exchange_recorder(self, recorder: Any) -> None:
+        """Attach a private capture sink before start, or detach it when stopping."""
+        if not callable(recorder):
+            self.set_exchange_tracker(None)
+            return
+        with self._sequence_lock:
+            current = self._capture
+            if self._owns_capture and current is not None:
+                current.set_recorder(recorder)
+                return
+            tracker = ExchangeTracker(recorder)
+            self._capture = tracker
+            self._owns_capture = True
+            self._release_capture_locked(current, tracker, False)
 
     # ── topics ───────────────────────────────────────────────────────────────────────────
 
@@ -135,7 +227,7 @@ class HomeAssistantBridge:
 
         No ``name`` for the entity on purpose, plus ``has_entity_name``: HA's MQTT vacuum has a
         default name ("MQTT State Vacuum") and, when the entity carries the same name as its
-        device, it concatenates the two ("MOVA E30 Ultra MOVA E30 Ultra"). With
+        device, it concatenates the two ("Synthetic Vacuum Synthetic Vacuum"). With
         ``has_entity_name`` and no entity name, the entity is simply called like its device.
         """
         document: dict[str, Any] = {
@@ -159,59 +251,81 @@ class HomeAssistantBridge:
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────
 
-    def start(self) -> bool:
-        """Connect both clients and announce the entity. Idempotent."""
+    def _build_start_clients(self) -> tuple[Any, Any, list[threading.Thread]] | None:
         if not HAS_PAHO:
             logger.warning("Home Assistant bridge needs paho-mqtt")
-            return False
-        if self._running:
-            return True
+            return None
         if not self.settings.host:
             logger.warning("Home Assistant bridge: no broker configured")
-            return False
-
-        self._ha = mqtt.Client(
+            return None
+        if any(thread.is_alive() for thread in self._threads):
+            logger.warning("Home Assistant bridge: previous client threads are still running")
+            return None
+        ha = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2, client_id=f"rideapi-ha-{self.device.device_id}"
         )
         if self.settings.username:
-            self._ha.username_pw_set(self.settings.username, self.settings.password or "")
-        self._ha.on_connect = self._on_ha_connect
-        self._ha.on_message = self._on_ha_message
-        self._ha.will_set(f"{self._base()}/availability", "offline", retain=True)
+            ha.username_pw_set(self.settings.username, self.settings.password or "")
+        ha.on_connect = self._on_ha_connect
+        ha.on_message = self._on_ha_message
+        ha.will_set(f"{self._base()}/availability", "offline", retain=True)
 
-        self._local = mqtt.Client(
+        local = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2, client_id=f"rideapi-local-{self.device.device_id}"
         )
-        self._local.on_connect = self._on_local_connect
-        self._local.on_message = self._on_local_message
+        local.on_connect = self._on_local_connect
+        local.on_message = self._on_local_message
 
-        self._threads = [
+        threads = [
             threading.Thread(target=self._run_ha, name="ha-bridge-ha", daemon=True),
             threading.Thread(target=self._run_local, name="ha-bridge-local", daemon=True),
         ]
         if self.settings.poll_interval > 0:
-            self._threads.append(
+            threads.append(
                 threading.Thread(target=self._poll_state, name="ha-bridge-poll", daemon=True)
             )
-        for thread in self._threads:
-            thread.start()
-        self._running = True
-        self._register_in_catalog()
-        logger.info(
-            "Home Assistant bridge: exposing %s on %s:%d (entity %s)",
-            self.device.device_id,
-            self.settings.host,
-            self.settings.port,
-            self.discovery_topic(),
-        )
-        return True
+        return ha, local, threads
+
+    def start(self) -> bool:
+        """Connect both clients and announce the entity. Idempotent."""
+        with self._lifecycle_lock:
+            if self._running:
+                return True
+            built = self._build_start_clients()
+            if built is None:
+                return False
+            ha, local, threads = built
+            self._ha = ha
+            self._local = local
+            self._threads = threads
+            self._stop_poll.clear()
+            self._running = True
+            try:
+                for thread in threads:
+                    thread.start()
+            except Exception as exc:  # noqa: BLE001 - roll back a partial start, never leak threads
+                logger.warning("Home Assistant bridge: start failed (%s)", type(exc).__name__)
+                # Detach only this bridge: a shared tracker keeps its sink for other producers.
+                self._stop_locked()
+                return False
+            if not self._running:
+                return False
+            self._register_in_catalog()
+            logger.info(
+                "Home Assistant bridge: exposing %s on %s:%d (entity %s)",
+                self.device.device_id,
+                self.settings.host,
+                self.settings.port,
+                self.discovery_topic(),
+            )
+            return True
 
     def _run_ha(self) -> None:
         try:
             self._ha.connect_async(self.settings.host, self.settings.port, keepalive=30)
             self._ha.loop_forever(retry_first_connection=True)
         except Exception as exc:  # noqa: BLE001 - a bridge must never take the process down
-            logger.warning("Home Assistant bridge: HA connection stopped: %s", exc)
+            logger.warning("Home Assistant bridge: HA connection stopped (%s)", type(exc).__name__)
 
     def _run_local(self) -> None:
         try:
@@ -220,30 +334,60 @@ class HomeAssistantBridge:
             )
             self._local.loop_forever(retry_first_connection=True)
         except Exception as exc:  # noqa: BLE001 - same
-            logger.warning("Home Assistant bridge: local connection stopped: %s", exc)
+            logger.warning(
+                "Home Assistant bridge: local connection stopped (%s)", type(exc).__name__
+            )
 
     def stop(self) -> None:
+        with self._lifecycle_lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
         self._running = False
-        for client in (self._ha, self._local):
+        self._stop_poll.set()
+        self.set_exchange_tracker(None)
+        ha, local = self._ha, self._local
+        for client in (ha, local):
             if client is None:
                 continue
+            # Manual loop_forever threads only stop when paho's terminate flag is set.
+            if hasattr(client, "_thread_terminate"):
+                client._thread_terminate = True  # noqa: SLF001 - no public manual-loop stop
             try:
-                client.publish(f"{self._base()}/availability", "offline", retain=True)
+                if client is ha:
+                    client.publish(f"{self._base()}/availability", "offline", retain=True)
                 client.disconnect()
-            except Exception:  # noqa: BLE001, S110 - best effort on shutdown
-                pass
+            except Exception as exc:  # noqa: BLE001 - best effort on shutdown
+                logger.debug(
+                    "Home Assistant bridge: client shutdown incomplete (%s)", type(exc).__name__
+                )
+        self._threads = [thread for thread in self._threads if not self._join(thread)]
+        if not self._threads:
+            self._ha = None
+            self._local = None
+
+    @staticmethod
+    def _join(thread: threading.Thread, timeout: float = 2.0) -> bool:
+        if not thread.is_alive():
+            return True
+        if thread is threading.current_thread():
+            return False
+        thread.join(timeout=timeout)
+        return not thread.is_alive()
 
     def _poll_state(self) -> None:
         """Ask the device for its state now, then every poll_interval seconds."""
         interval = max(5, int(self.settings.poll_interval))
-        time.sleep(2)  # let the local client finish connecting
-        while self._running:
+        if self._stop_poll.wait(2):  # let the local client finish connecting
+            return
+        while self._running and not self._stop_poll.is_set():
             try:
                 if self._local is not None and self._local.is_connected():
                     self.read_properties()
             except Exception as exc:  # noqa: BLE001 - un poll fallito non ferma il bridge
-                logger.debug("Home Assistant bridge: state poll failed: %s", exc)
-            time.sleep(interval)
+                logger.debug("Home Assistant bridge: state poll failed (%s)", type(exc).__name__)
+            if self._stop_poll.wait(interval):
+                return
 
     # ── HA side ──────────────────────────────────────────────────────────────────────────
 
@@ -296,6 +440,15 @@ class HomeAssistantBridge:
             return
         if not isinstance(payload, dict):
             return
+        with self._sequence_lock:
+            tracker = self._capture
+        if tracker is not None and getattr(msg, "topic", None) == self.device.reply_topic:
+            tracker.resolve(
+                self,
+                reply_topic=msg.topic,
+                request_id=payload.get("id"),
+                reply=payload,
+            )
         if self.absorb_device_payload(payload):
             self.publish_state()
 
@@ -381,7 +534,7 @@ class HomeAssistantBridge:
         try:
             self._ha.publish(self.state_topic(), json.dumps(self.state), qos=1, retain=True)
         except Exception as exc:  # noqa: BLE001 - state must never crash the bridge
-            logger.debug("Home Assistant bridge: state publish failed: %s", exc)
+            logger.debug("Home Assistant bridge: state publish failed (%s)", type(exc).__name__)
 
     def _publish_to_catalog(self) -> None:
         """Lo stato che HA vede è lo stesso che il catalogo racconta, con nomi standard."""
@@ -436,10 +589,9 @@ class HomeAssistantBridge:
         ``mid`` is a message counter kept apart from the request id, and ``from`` names the
         origin the firmware recognises.
         """
-        self._message_sequence += 1
         did = _as_int(self.device.device_id)
         envelope: dict[str, Any] = {
-            "mid": self._mid_base + self._message_sequence,
+            "mid": self._next_mid(),
             "did": did if did is not None else self.device.device_id,
             "id": request_id,
             "method": method,
@@ -457,18 +609,27 @@ class HomeAssistantBridge:
         ]
         if not wanted:
             return False
-        self._command_sequence += 1
-        request_id = self._command_sequence
+        request_id = self._next_request_id()
         did = _as_int(self.device.device_id)
         params = [
             {"siid": siid, "piid": piid, "did": did if did is not None else self.device.device_id}
             for siid, piid in wanted
         ]
         body = self._envelope("get_properties", params, request_id)
+        reservation = self._reserve_capture("get_properties", request_id, body)
+        accepted = False
         try:
-            self._local.publish(self.device.control_topic, json.dumps(body), qos=1)
+            info = self._local.publish(self.device.control_topic, json.dumps(body), qos=1)
+            accepted = _publish_accepted(info)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Home Assistant bridge: reading properties failed: %s", exc)
+            logger.warning(
+                "Home Assistant bridge: reading properties failed (%s)", type(exc).__name__
+            )
+            return False
+        finally:
+            self._finish_capture(reservation, accepted)
+        if not accepted:
+            logger.warning("Home Assistant bridge: property read was not accepted by the broker")
             return False
         logger.debug("Home Assistant bridge: read %s requested (id=%d)", wanted, request_id)
         return True
@@ -479,17 +640,22 @@ class HomeAssistantBridge:
             return False
         if siid is None or aiid is None:
             return False
-        self._command_sequence += 1
-        request_id = self._command_sequence
+        request_id = self._next_request_id()
         body = self._envelope(
             "action", {"siid": siid, "aiid": aiid, "in": params or []}, request_id
         )
+        reservation = self._reserve_capture("action", request_id, body)
+        accepted = False
         try:
             info = self._local.publish(self.device.control_topic, json.dumps(body), qos=1)
+            accepted = _publish_accepted(info)
         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "Home Assistant bridge: sending %r failed: %s", body["data"]["params"], exc
-            )
+            logger.warning("Home Assistant bridge: sending action failed (%s)", type(exc).__name__)
+            return False
+        finally:
+            self._finish_capture(reservation, accepted)
+        if not accepted:
+            logger.warning("Home Assistant bridge: action was not accepted by the broker")
             return False
         logger.info(
             "Home Assistant bridge: sent action siid=%s aiid=%s (id=%d) to %s",
@@ -498,7 +664,7 @@ class HomeAssistantBridge:
             request_id,
             self.device.control_topic,
         )
-        return getattr(info, "rc", 0) == 0
+        return True
 
 
 def _as_int(value: Any) -> int | None:
@@ -506,6 +672,13 @@ def _as_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _publish_accepted(info: Any) -> bool:
+    """A publish is eligible for capture only when the broker did not refuse it."""
+    rc = getattr(info, "rc", 0) if info is not None else 0
+    rc = getattr(rc, "value", rc)
+    return rc == 0
 
 
 _STATE_KEYWORDS: tuple[tuple[tuple[str, ...], str], ...] = (
