@@ -29,9 +29,34 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from core.device_catalog import CommandOutcome
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ConnectorExchange:
+    """One request and the reply a connector genuinely received for it."""
+
+    device_id: str
+    vendor: str
+    protocol: str
+    method: str
+    request: Any
+    response: Any
+    latency_ms: float
+    connector: str = ""
+    name: str = ""
+    model: str = ""
+    response_code: int | None = None
+
+
+if TYPE_CHECKING:
+    ConnectorExchangeRecorder = Callable[[ConnectorExchange], bool]
+else:
+    ConnectorExchangeRecorder = Any
 
 
 class ConnectorKind(StrEnum):

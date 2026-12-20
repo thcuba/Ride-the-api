@@ -286,6 +286,7 @@ tls_frontend: TLSFrontend | None = None
 homeassistant_bridges: list[HomeAssistantBridge] = []
 cloud_api_server: Any = None
 connectors: list[Any] = []
+connector_capture: Any = None
 
 metrics_server: MetricsServer | None = None
 
@@ -528,7 +529,7 @@ async def _start_connectors(config: Config) -> None:
     Non bloccante: un connettore che non trova il suo dispositivo registra l'errore e gli altri
     partono lo stesso.
     """
-    global connectors  # noqa: PLW0603
+    global connectors, connector_capture  # noqa: PLW0603
 
     section = getattr(config, "connectors", None)
     if section is None:
@@ -538,13 +539,46 @@ async def _start_connectors(config: Config) -> None:
     built = build_connectors(section)
     if not built:
         return
+    if orchestrator is not None:
+        from core.connectors.capture import ConnectorCaptureBridge  # noqa: PLC0415
+
+        connector_capture = ConnectorCaptureBridge(orchestrator, asyncio.get_running_loop())
+    connectors = built
     for connector in built:
+        attach = getattr(connector, "set_exchange_recorder", None)
+        if connector_capture is not None and callable(attach):
+            attach(connector_capture.submit)
         try:
             connector.start()
             logger.info("Connector %s started", connector.name)
         except Exception:
             logger.exception("Connector %s failed to start", connector.name)
-    connectors = built
+
+
+async def _stop_connectors() -> None:
+    """Detach learning capture, stop connector threads, then drain accepted exchanges."""
+    global connectors, connector_capture  # noqa: PLW0603
+
+    built = connectors
+    bridge = connector_capture
+    connectors = []
+    connector_capture = None
+    for connector in built:
+        detach = getattr(connector, "set_exchange_recorder", None)
+        if callable(detach):
+            try:
+                detach(None)
+            except Exception:
+                logger.exception("Connector %s failed to detach capture", connector.name)
+        try:
+            connector.stop()
+        except Exception:
+            logger.exception("Connector %s failed to stop", connector.name)
+    if bridge is not None:
+        try:
+            await bridge.aclose()
+        except Exception:
+            logger.exception("Connector capture failed to drain")
 
 
 async def _start_cloud_api_service(config: Config) -> None:
@@ -803,6 +837,8 @@ async def _shutdown_services() -> None:
             logger.error("Error stopping connection watchdog: %s", e)  # noqa: TRY400
 
     await _shutdown_network_servers()
+
+    await _stop_connectors()
 
     if orchestrator:
         try:

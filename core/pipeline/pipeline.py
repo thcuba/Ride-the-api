@@ -453,9 +453,9 @@ class LearningPipeline:
                 correlation_key=corr_key,
                 method=method,
                 path=path,
-                headers=headers,
-                body=body,
-                query_params=query_params,
+                headers=clean_headers,
+                body=clean_body,
+                query_params=clean_query,
                 protocol=protocol,
             )
             session.add(cache_entry)
@@ -534,6 +534,8 @@ class LearningPipeline:
         status_code: int,
         headers: dict,
         body: Any,  # noqa: ANN401
+        *,
+        latency_ms: float = 0.0,
     ) -> dict | None:
         """Claim exactly the persisted request with ``correlation_key`` (atomic).
 
@@ -545,6 +547,7 @@ class LearningPipeline:
                 update(SessionCache)
                 .where(
                     and_(
+                        SessionCache.device_id == device_id,
                         SessionCache.correlation_key == correlation_key,
                         SessionCache.correlated == False,  # noqa: E712
                     )
@@ -555,14 +558,19 @@ class LearningPipeline:
                     response_status=status_code,
                     response_headers=headers,
                     response_body=body,
-                    response_latency_ms=0.0,
+                    response_latency_ms=latency_ms,
                 )
             )
             if not getattr(claim, "rowcount", 0):
                 return None
             row = (
                 await session.execute(
-                    select(SessionCache).where(SessionCache.correlation_key == correlation_key)
+                    select(SessionCache).where(
+                        and_(
+                            SessionCache.device_id == device_id,
+                            SessionCache.correlation_key == correlation_key,
+                        )
+                    )
                 )
             ).scalar_one_or_none()
         if row is None:
@@ -589,6 +597,7 @@ class LearningPipeline:
         headers: dict,
         body: Any,  # noqa: ANN401
         correlation_key: str | None = None,
+        latency_ms: float | None = None,
     ) -> CorrelatedPair | None:
         """Match an incoming response to a pending request. Returns correlated pair.
 
@@ -604,6 +613,7 @@ class LearningPipeline:
         clean_body = redact_body(body)
         cutoff = datetime.now(UTC) - self._correlation_max_age()
 
+        recorded_latency = max(0.0, latency_ms) if latency_ms is not None else 0.0
         # Try memory cache first
         matched = self._pop_pending(device_id, protocol, correlation_key, cutoff)
         matched_key = matched.get("correlation_key") if matched else None
@@ -617,20 +627,32 @@ class LearningPipeline:
             async with self.db_manager.device_session(device_id) as session:
                 await session.execute(
                     update(SessionCache)
-                    .where(SessionCache.correlation_key == matched_key)
+                    .where(
+                        and_(
+                            SessionCache.device_id == device_id,
+                            SessionCache.correlation_key == matched_key,
+                        )
+                    )
                     .values(
                         correlated=True,
                         correlated_at=datetime.now(UTC),
                         response_status=status_code,
                         response_headers=clean_headers,
                         response_body=clean_body,
-                        response_latency_ms=0.0,
+                        response_latency_ms=recorded_latency,
                     )
                 )
 
         if not matched and correlation_key is not None:
             matched = await self._claim_keyed_row(
-                device_id, vendor, protocol, correlation_key, status_code, clean_headers, clean_body
+                device_id,
+                vendor,
+                protocol,
+                correlation_key,
+                status_code,
+                clean_headers,
+                clean_body,
+                latency_ms=recorded_latency,
             )
 
         if not matched and correlation_key is None:
@@ -662,6 +684,7 @@ class LearningPipeline:
                             update(SessionCache)
                             .where(
                                 and_(
+                                    SessionCache.device_id == device_id,
                                     SessionCache.correlation_key == cache_entry.correlation_key,
                                     SessionCache.correlated == False,  # noqa: E712
                                 )
@@ -672,7 +695,7 @@ class LearningPipeline:
                                 response_status=status_code,
                                 response_headers=clean_headers,
                                 response_body=clean_body,
-                                response_latency_ms=0.0,
+                                response_latency_ms=recorded_latency,
                             )
                         )
                         if getattr(claim, "rowcount", 0) == 0:
@@ -703,46 +726,30 @@ class LearningPipeline:
             ts = datetime.now(UTC)
         elif ts.tzinfo is None:
             ts = ts.replace(tzinfo=UTC)
-        latency_ms = (datetime.now(UTC) - ts).total_seconds() * 1000
+        elapsed_ms = (
+            recorded_latency
+            if latency_ms is not None
+            else (datetime.now(UTC) - ts).total_seconds() * 1000
+        )
 
-        pair = CorrelatedPair(
+        return CorrelatedPair(
             pair_id=str(uuid4()),
             device_id=device_id,
             vendor=vendor,
             protocol=protocol,
             method=matched["method"],
             path=matched["path"],
-            request_headers=matched["headers"],
-            request_body=matched["body"],
-            request_query=matched.get("query_params", {}),
+            request_headers=redact_headers(matched.get("headers")) or {},
+            request_body=redact_body(matched.get("body")),
+            request_query=redact_query(matched.get("query_params")) or {},
             response_status=status_code,
-            response_headers=headers,
-            response_body=body,
-            latency_ms=latency_ms,
+            response_headers=clean_headers,
+            response_body=clean_body,
+            latency_ms=elapsed_ms,
             correlation_confidence=0.8,
             timestamp=datetime.now(UTC),
             enrichment=matched.get("enrichment"),
         )
-
-        # Store in the _correlation_cache for the pipeline
-        async with self.db_manager.device_session(device_id) as session:
-            cache_entry = SessionCache(
-                device_id=device_id,
-                correlation_key=f"response:{pair.pair_id}",
-                method="RESPONSE",
-                path=pair.path,
-                headers=headers,
-                body=body,
-                correlated=True,
-                correlated_at=datetime.now(UTC),
-                response_status=status_code,
-                response_headers=headers,
-                response_body=body,
-                response_latency_ms=latency_ms,
-                in_buffer=True,
-            )
-
-        return pair
 
     async def process_learning_pair(
         self, device_id: str, pair: CorrelatedPair, context_buffer_max: int

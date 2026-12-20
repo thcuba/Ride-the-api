@@ -24,6 +24,7 @@ Three rules, all learned from the failure modes of the same family of code:
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import ssl
@@ -33,13 +34,14 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from adapters.base.models import DeviceCapability
-from core.connectors.base import ConnectorBase, ConnectorKind
+from core.connectors.base import ConnectorBase, ConnectorExchange, ConnectorKind
 from core.connectors.registry import register_connector
 from core.device_catalog import CommandOutcome, get_catalog
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from core.connectors.base import ConnectorExchangeRecorder
     from core.device_profile import DeviceProfile
 
 logger = logging.getLogger(__name__)
@@ -163,6 +165,12 @@ class MovaConnector(ConnectorBase):
         self._cycle_started_at: float | None = None
         self._cycle_program = ""
         self._last_poll: float | None = None
+        self._exchange_recorder: ConnectorExchangeRecorder | None = None
+
+    def set_exchange_recorder(self, recorder: ConnectorExchangeRecorder | None) -> None:
+        """Install a listener for genuine request/reply exchanges; ``None`` detaches it."""
+        with self._lock:
+            self._exchange_recorder = recorder
 
     # ── lifecycle ────────────────────────────────────────────────────────────────────────
 
@@ -485,14 +493,46 @@ class MovaConnector(ConnectorBase):
         pending = _Pending()
         with self._lock:
             self._pending[request_id] = pending
+        started = time.monotonic()
         try:
             client.publish(f"/ctrl/{self._spec.did}/", json.dumps(payload), qos=1)
             if not pending.event.wait(REPLY_TIMEOUT):
                 raise TimeoutError(f"no reply to request {request_id}")
-            return pending.payload
+            reply = pending.payload
         finally:
             with self._lock:
                 self._pending.pop(request_id, None)
+        if reply is not None:
+            self._record_exchange(payload, reply, max(0.0, (time.monotonic() - started) * 1000))
+        return reply
+
+    def _record_exchange(
+        self, payload: dict[str, Any], reply: dict[str, Any], latency_ms: float
+    ) -> None:
+        with self._lock:
+            recorder = self._exchange_recorder
+        if recorder is None:
+            return
+        try:
+            # The callback gets its own copies: it must not be able to alter the command reply.
+            request = copy.deepcopy(payload)
+            response = copy.deepcopy(reply)
+            exchange = ConnectorExchange(
+                device_id=self._spec.device_id,
+                vendor=self._spec.vendor or "MOVA",
+                protocol="mova-mqtt",
+                method=str(request.get("method") or ""),
+                request=request,
+                response=response,
+                latency_ms=latency_ms,
+                connector=self.name,
+                name=self._spec.name,
+                model=self._spec.model,
+                response_code=_result_code(response),
+            )
+            recorder(exchange)
+        except Exception:  # noqa: BLE001 - learning capture must never break a command
+            logger.warning("MOVA %s: exchange capture failed", self._spec.device_id)
 
     def _poll(self) -> None:
         """Ask for a refresh when the robot has gone quiet, so a missed push is not stale state."""
