@@ -31,37 +31,47 @@ async function saveContextNotes(deviceId) {
   finally { if (btn) { btn.disabled = false; btn.textContent = origText; } }
 }
 
-async function loadBufferEntries(deviceId) {
-  const container = document.getElementById('buffer-list-' + deviceId);
-  const countSpan = document.getElementById('buf-count-' + deviceId);
-  if (!container) return;
-  try {
-    const res = await fetch(`/api/devices/${deviceId}/buffer`);
-    if (!res.ok) {
-      container.innerHTML = '<div style="color:var(--text2);font-size:12px;text-align:center;padding:12px;">Failed to load buffer</div>';
-      return;
-    }
-    const data = await res.json();
-    const entries = data.entries || [];
-    if (countSpan) countSpan.textContent = entries.length + ' entries (' + (data.total_size_bytes / 1024).toFixed(1) + ' KB)';
-    if (entries.length === 0) {
-      container.innerHTML = '<div style="color:var(--text2);font-size:12px;text-align:center;padding:12px;">No buffer entries</div>';
-      return;
-    }
-    container.innerHTML = entries.map(e => {
-          const method = e.pair?.method || '';
-          const path = e.pair?.path || '';
-          const status = e.pair?.response_status || '';
-          const reqPreview = (e.pair?.request_body || '').slice(0, 80);
-          const resPreview = (e.pair?.response_body || '').slice(0, 80);
-          const reqFull = JSON.stringify(e.pair?.request_body || '', null, 2).slice(0, 300);
-          const resFull = JSON.stringify(e.pair?.response_body || '', null, 2).slice(0, 300);
-    const ts = e.timestamp ? new Date(e.timestamp).toLocaleString() : '';
-          return `<div class="buffer-entry" id="buf-entry-${escapeJs(deviceId)}-${e.id}" tabindex="0" role="button" aria-expanded="false" aria-controls="buf-detail-${escapeJs(deviceId)}-${e.id}" onclick="toggleBufDetail('${escapeJs(deviceId)}', ${e.id})" onkeydown="if(event.key==='Enter'||event.key===' '){if(event.target===this||event.target.classList.contains('be-info')||event.target.classList.contains('be-pair')||event.target.classList.contains('be-summary')){event.preventDefault();toggleBufDetail('${escapeJs(deviceId)}', ${e.id});}}">
+const _bufferRenderState = new WeakMap();
+const _bufferRequestSeq = new WeakMap();
+
+function bufferEntryTime(entry) {
+  const raw = entry?.pair?.timestamp ?? entry?.timestamp;
+  if (!raw) return NaN;
+  return new Date(raw).getTime();
+}
+
+function formatBufferTimestamp(entry) {
+  const time = bufferEntryTime(entry);
+  return Number.isFinite(time) ? new Date(time).toLocaleString() : '';
+}
+
+function sortBufferEntries(entries) {
+  return [...entries].sort((a, b) => {
+    const ta = bufferEntryTime(a);
+    const tb = bufferEntryTime(b);
+    const aValid = Number.isFinite(ta);
+    const bValid = Number.isFinite(tb);
+    if (aValid && bValid && ta !== tb) return tb - ta;
+    if (aValid !== bValid) return aValid ? -1 : 1;
+    return (Number(b.id) || 0) - (Number(a.id) || 0);
+  });
+}
+
+function renderBufferEntriesHtml(deviceId, entries) {
+  return entries.map(e => {
+    const pair = e.pair || {};
+    const method = pair.method || '';
+    const path = pair.path || '';
+    const status = pair.response_status ?? '';
+    const reqFull = JSON.stringify(pair.request_body ?? '', null, 2).slice(0, 300);
+    const resFull = JSON.stringify(pair.response_body ?? '', null, 2).slice(0, 300);
+    const ts = formatBufferTimestamp(e);
+    const sizeKb = ((e.size || 0) / 1024).toFixed(1);
+    return `<div class="buffer-entry" id="buf-entry-${escapeJs(deviceId)}-${e.id}" tabindex="0" role="button" aria-expanded="false" aria-controls="buf-detail-${escapeJs(deviceId)}-${e.id}" onclick="toggleBufDetail('${escapeJs(deviceId)}', ${e.id})" onkeydown="if(event.key==='Enter'||event.key===' '){if(event.target===this||event.target.classList.contains('be-info')||event.target.classList.contains('be-pair')||event.target.classList.contains('be-summary')){event.preventDefault();toggleBufDetail('${escapeJs(deviceId)}', ${e.id});}}">
                   <input type="checkbox" id="buf-chk-${escapeJs(deviceId)}-${e.id}" aria-label="Select buffer entry ${escapeHtml(method)} ${escapeHtml(path)}" onclick="event.stopPropagation()" onchange="updateSelectedCount('${escapeJs(deviceId)}')">
             <div class="be-info">
                     <div class="be-pair"><span style="color:var(--accent)">${escapeHtml(method)}</span> ${escapeHtml(path)}</div>
-                    <div class="be-summary">&#x2192; ${escapeHtml(status)} &middot; ${(e.size || 0) / 1024} KB${ts ? ' &middot; ' + ts : ''}</div>
+                    <div class="be-summary">&#x2192; ${escapeHtml(status)} &middot; ${sizeKb} KB${ts ? ' &middot; ' + escapeHtml(ts) : ''}</div>
             </div>
             <button class="be-delete" onclick="event.stopPropagation();deleteBufferEntry('${escapeJs(deviceId)}', ${e.id})" title="Delete entry" aria-label="Delete entry ${escapeHtml(method)} ${escapeHtml(path)}">&times;</button>
           </div>
@@ -69,9 +79,84 @@ async function loadBufferEntries(deviceId) {
     <b>Request:</b> ${escapeHtml(reqFull)}
     <b>Response:</b> ${escapeHtml(resFull)}
           </div>`;
-        }).join('');
+  }).join('');
+}
+
+function _bufferEntryId(elementId) {
+  const raw = String(elementId || '').split('-').pop();
+  const id = Number(raw);
+  return raw !== '' && Number.isSafeInteger(id) ? id : null;
+}
+
+function captureBufferViewState(container) {
+  const selectedIds = new Set();
+  const expandedIds = new Set();
+  container.querySelectorAll('.buffer-entry input[type="checkbox"]').forEach(cb => {
+    if (cb.checked) {
+      const id = _bufferEntryId(cb.id);
+      if (id !== null) selectedIds.add(id);
+    }
+  });
+  container.querySelectorAll('.buffer-entry-detail.open').forEach(detail => {
+    const id = _bufferEntryId(detail.id);
+    if (id !== null) expandedIds.add(id);
+  });
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const activeId = active && active.id && typeof container.contains === 'function' && container.contains(active) ? active.id : null;
+  const scrollTop = Number.isFinite(container.scrollTop) ? container.scrollTop : 0;
+  const scrollHeight = Number.isFinite(container.scrollHeight) ? container.scrollHeight : 0;
+  return { selectedIds, expandedIds, activeId, scrollTop, scrollHeight };
+}
+
+function restoreBufferViewState(deviceId, container, state) {
+  state.selectedIds.forEach(id => {
+    const cb = document.getElementById(`buf-chk-${deviceId}-${id}`);
+    if (cb) cb.checked = true;
+  });
+  state.expandedIds.forEach(id => {
+    const detail = document.getElementById(`buf-detail-${deviceId}-${id}`);
+    const entry = document.getElementById(`buf-entry-${deviceId}-${id}`);
+    if (detail) detail.classList.add('open');
+    if (entry) entry.setAttribute('aria-expanded', 'true');
+  });
+  if (state.scrollTop > 2 && Number.isFinite(container.scrollHeight)) {
+    container.scrollTop = state.scrollTop + (container.scrollHeight - state.scrollHeight);
+  }
+  if (state.activeId) {
+    const active = document.getElementById(state.activeId);
+    if (active && typeof active.focus === 'function') active.focus({preventScroll: true});
+  }
+}
+
+async function loadBufferEntries(deviceId, options = {}) {
+  const container = document.getElementById('buffer-list-' + deviceId);
+  const countSpan = document.getElementById('buf-count-' + deviceId);
+  if (!container) return;
+  const background = options.background === true;
+  const requestSeq = (_bufferRequestSeq.get(container) || 0) + 1;
+  _bufferRequestSeq.set(container, requestSeq);
+  try {
+    const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/buffer`);
+    if (!res.ok) {
+      if (!background && _bufferRequestSeq.get(container) === requestSeq) container.innerHTML = '<div style="color:var(--text2);font-size:12px;text-align:center;padding:12px;">Failed to load buffer</div>';
+      return;
+    }
+    const data = await res.json();
+    if (_bufferRequestSeq.get(container) !== requestSeq || document.getElementById('buffer-list-' + deviceId) !== container) return;
+    const entries = sortBufferEntries(Array.isArray(data.entries) ? data.entries : []);
+    if (countSpan) countSpan.textContent = entries.length + ' entries (' + ((data.total_size_bytes || 0) / 1024).toFixed(1) + ' KB)';
+    const html = entries.length === 0
+      ? '<div style="color:var(--text2);font-size:12px;text-align:center;padding:12px;">No buffer entries</div>'
+      : renderBufferEntriesHtml(deviceId, entries);
+    const previous = _bufferRenderState.get(container);
+    if (previous && previous.html === html) return;
+    const viewState = previous ? captureBufferViewState(container) : null;
+    container.innerHTML = html;
+    _bufferRenderState.set(container, { html });
+    if (viewState) restoreBufferViewState(deviceId, container, viewState);
+    updateSelectedCount(deviceId);
   } catch(e) {
-    container.innerHTML = '<div style="color:var(--red);font-size:12px;text-align:center;padding:12px;">Error loading buffer</div>';
+    if (!background && _bufferRequestSeq.get(container) === requestSeq) container.innerHTML = '<div style="color:var(--red);font-size:12px;text-align:center;padding:12px;">Error loading buffer</div>';
   }
 }
 
