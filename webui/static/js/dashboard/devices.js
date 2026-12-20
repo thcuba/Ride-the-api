@@ -521,7 +521,7 @@ async function refreshOpenDeviceStats() {
   const detail = document.getElementById('details');
   if (!detail || detail.classList.contains('invisible')) return;
   try {
-    const res = await fetch(`/api/devices/${deviceId}/stats`);
+    const res = await fetch(`/api/devices/${encodeURIComponent(deviceId)}/stats`);
     if (!res.ok) return;
     const payload = await res.json();
     const s = payload.stats;
@@ -535,6 +535,7 @@ async function refreshOpenDeviceStats() {
     setText('stat-flushes-' + deviceId, String(s.buffer_flushes ?? 0));
     setText('stat-templates-' + deviceId, String(s.templates_created ?? 0));
   } catch (e) { /* polling must never interrupt the operator */ }
+  if (openDeviceId === deviceId) await loadBufferEntries(deviceId, {background: true});
 }
 
 function closeDetails() {

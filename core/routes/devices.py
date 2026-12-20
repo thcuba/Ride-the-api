@@ -630,7 +630,7 @@ async def list_buffer_entries(device_id: str) -> Any:
     try:
         buf = _server().orchestrator.buffer.get(device_id)
 
-        if not buf:
+        if buf is None:
             buf = await _server().orchestrator.ensure_buffer(device_id)
 
         pairs = await buf.get_buffer_pairs(device_id)
@@ -665,7 +665,7 @@ async def delete_buffer_entry(device_id: str, entry_id: int) -> Any:
     try:
         buf = _server().orchestrator.buffer.get(device_id)
 
-        if not buf:
+        if buf is None:
             return JSONResponse(status_code=404, content={"error": "Buffer not found"})
 
         success = await buf.delete_entry(device_id, entry_id)

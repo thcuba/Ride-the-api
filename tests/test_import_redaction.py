@@ -254,3 +254,40 @@ def test_listing_the_buffer_does_not_expose_credentials(api):
     assert TOKEN not in resp.text
     assert PASSWORD not in resp.text
     assert API_KEY not in resp.text
+
+
+class _EmptyLiveBuffer:
+    """A live ContextBuffer with no pending pairs evaluates as falsy (no __bool__)."""
+
+    def __bool__(self) -> bool:
+        return False
+
+    async def get_buffer_pairs(self, _device_id):
+        return []
+
+    async def delete_entry(self, _device_id, _entry_id):
+        return False
+
+
+class _LiveBufferMap:
+    def get(self, _device_id):
+        return _EmptyLiveBuffer()
+
+
+class _LiveOrchestrator:
+    buffer = _LiveBufferMap()
+
+    async def ensure_buffer(self, _device_id):
+        raise AssertionError("an existing live buffer must be reused even when empty")
+
+
+def test_empty_live_buffer_can_be_listed_and_reports_missing_entry(api, monkeypatch):
+    monkeypatch.setattr(server_mod, "orchestrator", _LiveOrchestrator())
+
+    listed = api.get("/api/devices/dev-x/buffer")
+    assert listed.status_code == 200  # noqa: PLR2004
+    assert listed.json()["entries"] == []
+
+    deleted = api.delete("/api/devices/dev-x/buffer/42")
+    assert deleted.status_code == 404  # noqa: PLR2004
+    assert deleted.json()["error"] == "Entry not found"
