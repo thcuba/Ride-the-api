@@ -122,6 +122,9 @@ class RideTheApiClimate(RideTheApiEntity, ClimateEntity):
     def swing_modes(self) -> list[str]:
         if "set_swing_mode" not in self.command_map:
             return []
+        modes = self._state.get("swing_mode_list") or self._state.get("swing_modes")
+        if isinstance(modes, list):
+            return [str(mode) for mode in modes]
         return ["off", "vertical", "horizontal", "both"]
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
