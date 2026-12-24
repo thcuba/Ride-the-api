@@ -102,6 +102,34 @@ def supported_hvac_modes(state: dict[str, object]) -> list[str]:
     return list(HVAC_MODES)
 
 
+FAN_MODES: tuple[str, ...] = ("auto", "low", "medium", "high")
+
+SWING_MODES: tuple[str, ...] = ("off", "vertical", "horizontal", "both")
+
+
+def supported_fan_modes(state: dict[str, object]) -> list[str]:
+    """Le velocita' che il dispositivo dichiara, o quelle di un clima qualunque.
+
+    Il catalogo le scrive in ``fan_modes`` (stessa convenzione di ``hvac_modes``);
+    ``fan_speed_list`` e' il nome del bridge storico e resta come secondo tentativo.
+    """
+    return _declared_modes(state.get("fan_modes", state.get("fan_speed_list")), FAN_MODES)
+
+
+def supported_swing_modes(state: dict[str, object]) -> list[str]:
+    """Le modalita' di oscillazione dichiarate, o le quattro di sempre."""
+    return _declared_modes(state.get("swing_modes"), SWING_MODES)
+
+
+def _declared_modes(raw: object, fallback: tuple[str, ...]) -> list[str]:
+    """La lista dichiarata, se c'e' ed e' utilizzabile; altrimenti il default."""
+    if isinstance(raw, list):
+        declared = [mode for mode in raw if isinstance(mode, str) and mode.strip()]
+        if declared:
+            return declared
+    return list(fallback)
+
+
 def _temperature(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None

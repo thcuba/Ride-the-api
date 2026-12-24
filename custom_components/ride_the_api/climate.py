@@ -33,7 +33,9 @@ from .mapping import (
     current_temperature,
     hvac_mode_for,
     is_on,
+    supported_fan_modes,
     supported_hvac_modes,
+    supported_swing_modes,
     target_temperature,
 )
 
@@ -108,10 +110,7 @@ class RideTheApiClimate(RideTheApiEntity, ClimateEntity):
     def fan_modes(self) -> list[str]:
         if "set_fan_mode" not in self.command_map:
             return []
-        speeds = self._state.get("fan_speed_list")
-        if isinstance(speeds, list):
-            return [str(speed) for speed in speeds]
-        return ["auto", "low", "medium", "high"]
+        return supported_fan_modes(self._state)
 
     @property
     def swing_mode(self) -> str | None:
@@ -122,7 +121,7 @@ class RideTheApiClimate(RideTheApiEntity, ClimateEntity):
     def swing_modes(self) -> list[str]:
         if "set_swing_mode" not in self.command_map:
             return []
-        return ["off", "vertical", "horizontal", "both"]
+        return supported_swing_modes(self._state)
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         if hvac_mode == HVACMode.OFF:
