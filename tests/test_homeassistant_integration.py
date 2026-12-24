@@ -204,6 +204,36 @@ def test_the_declared_modes_win_over_the_default_assumption(mapping: Any) -> Non
     assert mapping.supported_hvac_modes({}) == list(mapping.HVAC_MODES)
 
 
+def test_the_declared_swing_modes_win_over_the_default_assumption(mapping: Any) -> None:
+    """Un clima che dichiara le sue oscillazioni non va ridotto alle quattro di sempre."""
+    assert mapping.supported_swing_modes({"swing_modes": ["off", "vertical"]}) == [
+        "off",
+        "vertical",
+    ]
+    assert mapping.supported_swing_modes({}) == list(mapping.SWING_MODES)
+    assert mapping.supported_swing_modes({"swing_modes": []}) == list(mapping.SWING_MODES)
+    assert mapping.supported_swing_modes({"swing_modes": "vertical"}) == list(mapping.SWING_MODES)
+
+
+def test_the_declared_fan_modes_win_over_the_default_assumption(mapping: Any) -> None:
+    """Le velocita' del connettore valgono, sotto il nome nuovo o sotto quello storico."""
+    assert mapping.supported_fan_modes({"fan_modes": ["auto", "turbo"]}) == ["auto", "turbo"]
+    assert mapping.supported_fan_modes({"fan_speed_list": ["quiet", "strong"]}) == [
+        "quiet",
+        "strong",
+    ]
+    assert mapping.supported_fan_modes({}) == list(mapping.FAN_MODES)
+
+
+def test_the_climate_entity_asks_the_mapping_for_its_modes() -> None:
+    """Le due liste non tornano scritte a mano nel componente: le da' il mapping."""
+    source = (INTEGRATION / "climate.py").read_text()
+    assert "supported_swing_modes(" in source
+    assert "supported_fan_modes(" in source
+    assert '"off", "vertical", "horizontal", "both"' not in source
+    assert '"auto", "low", "medium", "high"' not in source
+
+
 def test_a_temperature_outside_the_sane_range_is_clamped(mapping: Any) -> None:
     """Fuori da 16-30 l'utente sta sbagliando stanza, non impostando un valore."""
     wanted = 22.0
