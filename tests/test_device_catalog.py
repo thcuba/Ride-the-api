@@ -465,7 +465,8 @@ def test_publishing_without_a_broker_is_refused_not_invented() -> None:
 
 def test_a_failing_mqtt_publish_does_not_echo_the_broker_exception(monkeypatch) -> None:
     """Un broker irraggiungibile non deve raccontare al chiamante host o credenziali."""
-    import core.server as server_mod  # noqa: PLC0415 - monkeypatch dell'attributo del modulo
+    from types import SimpleNamespace  # noqa: PLC0415
+
     from core import mqtt_discovery  # noqa: PLC0415
 
     class _Section:
@@ -475,9 +476,6 @@ def test_a_failing_mqtt_publish_does_not_echo_the_broker_exception(monkeypatch) 
         password = "secret"
         discovery_prefix = "homeassistant"
         node_id = "ride"
-
-    class _Config:
-        homeassistant = _Section()
 
     class _FailingPublisher:
         def __init__(self, _settings: Any) -> None:
@@ -490,7 +488,11 @@ def test_a_failing_mqtt_publish_does_not_echo_the_broker_exception(monkeypatch) 
             pass
 
     get_catalog().upsert("robot1", name="Robot", protocol="mqtt-json", capabilities=["vacuum"])
-    monkeypatch.setattr(server_mod, "config", _Config(), raising=False)
+    monkeypatch.setattr(
+        "core.server.config_manager",
+        SimpleNamespace(config=SimpleNamespace(homeassistant=_Section(), cloud_api=None)),
+        raising=False,
+    )
     monkeypatch.setattr(mqtt_discovery, "MqttDiscoveryPublisher", _FailingPublisher)
 
     response = _client().post("/api/ha/mqtt/discovery/publish")
@@ -500,3 +502,68 @@ def test_a_failing_mqtt_publish_does_not_echo_the_broker_exception(monkeypatch) 
     assert body["error"] == "MQTT discovery publish failed"
     assert "secret" not in json.dumps(body)
     assert "192.168.178.200" not in json.dumps(body)
+
+
+def test_bulk_publish_reads_the_live_config_and_reports_the_count(monkeypatch) -> None:
+    """La rotta legge ``server.config_manager.config``, non un ``server.config`` inesistente."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from core import mqtt_discovery  # noqa: PLC0415
+
+    seen: list[Any] = []
+
+    class _Section:
+        host = "broker.local"
+        port = 1884
+        username = "hub"
+        password = "secret"
+        discovery_prefix = ""  # i default del publisher si applicano anche qui
+        node_id = ""
+
+    class _Publisher:
+        def __init__(self, settings: Any) -> None:
+            self.settings = settings
+            self.closed = False
+            seen.append(settings)
+
+        def publish_device(self, _device: dict[str, Any], entities: list[Any]) -> int:
+            return len(entities)
+
+        def close(self) -> None:
+            self.closed = True
+
+    get_catalog().upsert("robot1", name="Robot", protocol="mqtt-json", capabilities=["vacuum"])
+    monkeypatch.setattr(
+        "core.server.config_manager",
+        SimpleNamespace(config=SimpleNamespace(homeassistant=_Section(), cloud_api=None)),
+        raising=False,
+    )
+    monkeypatch.setattr(mqtt_discovery, "MqttDiscoveryPublisher", _Publisher)
+
+    response = _client().post("/api/ha/mqtt/discovery/publish")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is True
+    assert body["published"] == 1
+    settings = seen[0]
+    assert settings.host == "broker.local"
+    assert settings.port == 1884
+    assert settings.discovery_prefix == "homeassistant"
+    assert settings.node_id == "ride_the_api"
+
+
+def test_bulk_publish_without_a_broker_in_the_live_config_is_refused(monkeypatch) -> None:
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    get_catalog().upsert("robot1", name="Robot", protocol="mqtt-json", capabilities=["vacuum"])
+    monkeypatch.setattr(
+        "core.server.config_manager",
+        SimpleNamespace(config=SimpleNamespace(homeassistant=None, cloud_api=None)),
+        raising=False,
+    )
+
+    response = _client().post("/api/ha/mqtt/discovery/publish")
+
+    assert response.status_code == 409
+    assert response.json()["success"] is False

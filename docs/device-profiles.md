@@ -193,7 +193,9 @@ connectors:
 If the device speaks JSON over MQTT in the dialect described in [connectors](connectors.md), no
 new code is needed at all: the
 `jsonmqtt` connector reads any profile through `profile_id`, and the shipped generic example works
-with a `connectors.jsonmqtt` configuration alone (see [connectors](connectors.md)).
+with a `connectors.jsonmqtt` configuration alone (see [connectors](connectors.md)). The full
+walkthrough — validate, install, preflight, onboard, publish discovery and send commands — is
+[generic onboarding](generic-onboarding.md).
 
 If the device's protocol is not one of the shipped connectors, that is the one part that still
 needs code: a connector, registered under its own name. The profile then describes the device, and

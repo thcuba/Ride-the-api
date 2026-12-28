@@ -219,7 +219,8 @@ The shipped example is `core/device_profiles/example-air-quality-station.json`: 
 station with power, mode, fan speed, air quality, energy and cycle history. It is installed in the
 installed profiles directory and paired with the device by `profile_id`. Like the other connectors,
 this one is unit-tested against a fake client and an embedded broker but **not yet verified on real
-hardware**; `docs/verification.md` tracks what is still open.
+hardware**; `docs/verification.md` tracks what is still open. The step-by-step path from a profile
+to a working device is [generic onboarding](generic-onboarding.md).
 
 ## The MOVA/Dreame robot
 

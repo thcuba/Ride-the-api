@@ -38,6 +38,20 @@ def _catalog() -> Any:
 router = APIRouter(tags=["homeassistant"])
 
 
+def _homeassistant_config() -> Any:
+    """The live ``homeassistant`` section, read from the server's config manager.
+
+    ``core.server`` has no module-level ``config``: the config lives on
+    ``server.config_manager.config`` and is swapped when the file is reloaded.
+    Reading a missing attribute here used to turn "broker configured" into a 409.
+    """
+    from core import server  # noqa: PLC0415 - lazy, come per gli altri router
+
+    config_manager = getattr(server, "config_manager", None)
+    config = getattr(config_manager, "config", None)
+    return getattr(config, "homeassistant", None)
+
+
 @router.get("/api/ha/devices")
 async def list_devices() -> JSONResponse:
     """Every known device, with capabilities, last known state and the entities it implies.
@@ -101,13 +115,14 @@ async def mqtt_discovery_publish() -> JSONResponse:
 
     Senza un broker configurato non si inventa un indirizzo: si dice che manca.
     """
-    from core import server  # noqa: PLC0415 - lazy, come per gli altri router
     from core.mqtt_discovery import (  # noqa: PLC0415
+        DEFAULT_DISCOVERY_PREFIX,
+        DEFAULT_NODE_ID,
         DiscoveryConfig,
         MqttDiscoveryPublisher,
     )
 
-    section = getattr(getattr(server, "config", None), "homeassistant", None)
+    section = _homeassistant_config()
     if section is None or not getattr(section, "host", ""):
         return JSONResponse(
             {"success": False, "error": "no MQTT broker configured under 'homeassistant'"},
@@ -120,8 +135,8 @@ async def mqtt_discovery_publish() -> JSONResponse:
             port=int(section.port),
             username=section.username,
             password=section.password,
-            discovery_prefix=section.discovery_prefix,
-            node_id=section.node_id,
+            discovery_prefix=getattr(section, "discovery_prefix", None) or DEFAULT_DISCOVERY_PREFIX,
+            node_id=getattr(section, "node_id", None) or DEFAULT_NODE_ID,
         )
     )
     sent = 0
@@ -379,7 +394,6 @@ async def onboard_profile_route(profile_id: str, request: Request) -> JSONRespon
     ``homeassistant``; senza un broker la risposta e' 409 invece di inventare un indirizzo.
     Un handler gia' presente sul dispositivo nel catalogo viene conservato.
     """
-    from core import server  # noqa: PLC0415 - lazy, come per gli altri router
     from core.device_profile import load_profiles  # noqa: PLC0415
     from core.mqtt_discovery import (  # noqa: PLC0415
         DEFAULT_DISCOVERY_PREFIX,
@@ -398,7 +412,7 @@ async def onboard_profile_route(profile_id: str, request: Request) -> JSONRespon
     query = request.query_params
     publish = str(query.get("publish", "")).lower() in {"1", "true", "yes"}
     firmware_version = query.get("firmware_version") or None
-    section = getattr(getattr(server, "config", None), "homeassistant", None)
+    section = _homeassistant_config()
     discovery_prefix = getattr(section, "discovery_prefix", None) or DEFAULT_DISCOVERY_PREFIX
     node_id = getattr(section, "node_id", None) or DEFAULT_NODE_ID
 

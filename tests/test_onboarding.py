@@ -255,10 +255,12 @@ def test_the_route_refuses_an_unknown_profile() -> None:
 def test_publishing_without_a_broker_is_refused_not_invented(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import core.server as server_mod  # noqa: PLC0415 - monkeypatch dell'attributo del modulo
-
     _written()
-    monkeypatch.setattr(server_mod, "config", SimpleNamespace(homeassistant=None), raising=False)
+    monkeypatch.setattr(
+        "core.server.config_manager",
+        SimpleNamespace(config=SimpleNamespace(homeassistant=None, cloud_api=None)),
+        raising=False,
+    )
 
     response = _client().post("/api/ha/profiles/demo-lamp/onboard?publish=true")
 
@@ -270,7 +272,6 @@ def test_publishing_without_a_broker_is_refused_not_invented(
 def test_publishing_sends_the_discovery_and_reports_the_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import core.server as server_mod  # noqa: PLC0415 - monkeypatch dell'attributo del modulo
     from core import mqtt_discovery  # noqa: PLC0415
 
     seen: list[tuple[Any, list[str]]] = []
@@ -298,9 +299,10 @@ def test_publishing_sends_the_discovery_and_reports_the_count(
 
     _written()
     monkeypatch.setattr(
-        server_mod,
-        "config",
-        SimpleNamespace(homeassistant=_Section(), cloud_api=None),
+        "core.server.config_manager",
+        SimpleNamespace(
+            config=SimpleNamespace(homeassistant=_Section(), cloud_api=None),
+        ),
         raising=False,
     )
     monkeypatch.setattr(mqtt_discovery, "MqttDiscoveryPublisher", _Publisher)
@@ -321,7 +323,6 @@ def test_publishing_sends_the_discovery_and_reports_the_count(
 def test_a_failing_publish_does_not_echo_the_broker_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import core.server as server_mod  # noqa: PLC0415 - monkeypatch dell'attributo del modulo
     from core import mqtt_discovery  # noqa: PLC0415
 
     closed: list[bool] = []
@@ -346,9 +347,10 @@ def test_a_failing_publish_does_not_echo_the_broker_exception(
 
     _written()
     monkeypatch.setattr(
-        server_mod,
-        "config",
-        SimpleNamespace(homeassistant=_Section(), cloud_api=None),
+        "core.server.config_manager",
+        SimpleNamespace(
+            config=SimpleNamespace(homeassistant=_Section(), cloud_api=None),
+        ),
         raising=False,
     )
     monkeypatch.setattr(mqtt_discovery, "MqttDiscoveryPublisher", _FailingPublisher)
