@@ -20,6 +20,7 @@ from core.device_catalog import CommandOutcome, DeviceCatalog
 from core.device_profile import (
     CheckSpec,
     DeviceProfile,
+    FirmwareRange,
     ProfileError,
     load_profile,
     load_profiles,
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 
 MINIMAL: dict = {
     "id": "test-lamp",
+    "version": "1.0.0",
     "name": "Test Lamp",
     "vendor": "Acme",
     "model": "L1",
@@ -71,6 +73,62 @@ def test_a_state_key_outside_the_canonical_vocabulary_is_refused() -> None:
 def test_a_profile_id_with_whitespace_is_refused() -> None:
     with pytest.raises(ValueError, match="whitespace"):
         _profile(id="test lamp")
+
+
+def test_a_profile_without_a_version_is_refused() -> None:
+    payload = {key: value for key, value in MINIMAL.items() if key != "version"}
+    with pytest.raises(ValueError, match="version"):
+        DeviceProfile.model_validate(payload)
+
+
+def test_a_profile_version_that_is_blank_or_has_whitespace_is_refused() -> None:
+    with pytest.raises(ValueError, match="version"):
+        _profile(version="  ")
+    with pytest.raises(ValueError, match="whitespace"):
+        _profile(version="1.0 beta")
+
+
+def test_version_and_firmware_range_round_trip_through_dict() -> None:
+    profile = _profile(version="2.1", firmware_range={"min": "1.0.0", "max": "1.9.2"})
+    payload = profile.to_dict()
+    assert payload["version"] == "2.1"
+    assert payload["firmware_range"] == {"min": "1.0.0", "max": "1.9.2"}
+    assert DeviceProfile.model_validate(payload).firmware_range is not None
+
+
+def test_a_firmware_range_needs_at_least_one_bound() -> None:
+    with pytest.raises(ValueError, match="at least one"):
+        _profile(firmware_range={})
+
+
+def test_a_firmware_range_compares_numerically_not_lexicographically() -> None:
+    firmware = FirmwareRange(min="1.9", max="1.10")
+    assert firmware.contains("1.9")
+    assert firmware.contains("1.10")
+    assert not firmware.contains("1.8.9")
+    assert not firmware.contains("1.11")
+
+
+def test_a_firmware_range_refuses_a_malformed_bound() -> None:
+    with pytest.raises(ValueError, match="dotted numeric"):
+        _profile(firmware_range={"min": "v1"})
+    with pytest.raises(ValueError, match="newer than max"):
+        _profile(firmware_range={"min": "2.0", "max": "1.0"})
+
+
+def test_a_firmware_range_accepts_an_open_ended_bound_and_rejects_unplaceable_input() -> None:
+    firmware = FirmwareRange(min="2.0")
+    assert firmware.contains("2.0.1")
+    assert not firmware.contains("1.99")
+    assert not firmware.contains("unknown")
+
+
+def test_the_shipped_profile_declares_a_version_and_loads() -> None:
+    profiles, errors = load_profiles()
+    assert errors == []
+    by_id = {profile.id: profile for profile in profiles}
+    assert "mova-dreame" in by_id
+    assert by_id["mova-dreame"].version
 
 
 def test_a_cycle_history_without_the_capability_is_refused() -> None:

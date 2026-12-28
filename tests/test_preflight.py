@@ -332,6 +332,7 @@ def _profile_with_check(tmp_path: Path, target: str) -> Path:
         json.dumps(
             {
                 "id": "probe",
+                "version": "1.0.0",
                 "name": "Probe",
                 "connector": "midea",
                 "capabilities": ["temperature_control"],

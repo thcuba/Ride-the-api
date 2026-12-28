@@ -23,6 +23,7 @@ core/device_profiles/mova-dreame.json
 ```json
 {
   "id": "mova-dreame",
+  "version": "1.0.0",
   "name": "MOVA / Dreame robot vacuum",
   "vendor": "MOVA",
   "model": "generic",
@@ -46,6 +47,20 @@ core/device_profiles/mova-dreame.json
 Every field is validated, and unknown fields are an error rather than a silent no-op: a profile
 with a typo is a device that quietly does not work, and the preflight is supposed to catch exactly
 that.
+
+### `id`, `version`, `firmware_range`
+
+- **`id`** is required, unique, and cannot contain whitespace. It names the device in the catalog
+  and in `/api/ha/profiles/{id}`.
+- **`version`** is required: a profile is data that gets reviewed and installed, and two copies of
+  the same `id` must be distinguishable. Plain labels (`1`, `1.0`, `2.1`) are accepted; a version
+  still has to be replaced by an explicit reviewed install (see "Where profiles live").
+- **`firmware_range`** is optional and declares the firmware versions the profile was written for:
+  `{"min": "1.0.0", "max": "1.9.9"}`. Both bounds are inclusive, each is optional, but at least one
+  must be present. Bounds are dotted numeric versions compared numerically (`1.10` is newer than
+  `1.9`). A firmware reported by a device that is outside the range — or not a dotted numeric
+  version — does not match; the profile still loads, because reporting the mismatch is the job of
+  the reviewer and of the onboarding result, not of the loader.
 
 ### `capabilities`
 
@@ -133,9 +148,10 @@ connectors:
 
 ## Adding a device
 
-1. Write the JSON. Start from the closest existing profile.
+1. Write the JSON. Start from the closest existing profile; give it an `id` and a `version`.
 2. `POST /api/ha/profiles/validate` until it is accepted.
-3. Drop it in `core/device_profiles/`.
+3. Drop it in `core/device_profiles/` (a reviewed install through the API is described in
+   `docs/api.md`).
 4. `GET /api/ha/preflight?only=profiles` — it should be counted, and its checks should run.
 5. Point a connector at it with `profile_id`.
 

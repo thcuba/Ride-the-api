@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -46,6 +47,71 @@ logger = logging.getLogger(__name__)
 DEFAULT_PROFILES_DIR = "core/device_profiles"
 
 _CANONICAL = frozenset(CANONICAL_STATE_KEYS)
+_NUMERIC_VERSION_RE = re.compile(r"^\d+(?:\.\d+){0,5}$")
+
+
+def _numeric_version(value: str) -> tuple[int, ...]:
+    """A dotted numeric version as a comparable tuple, trailing zeros trimmed.
+
+    ``1.0`` and ``1.0.0`` compare equal; ``1.10`` is newer than ``1.9`` (string order would say
+    the opposite). Anything that is not dotted digits is refused rather than guessed at.
+    """
+    text = value.strip()
+    if not _NUMERIC_VERSION_RE.match(text):
+        raise ValueError(f"{value!r} is not a dotted numeric version (e.g. '1.0.0')")
+    parts = [int(part) for part in text.split(".")]
+    while len(parts) < 6:  # noqa: PLR2004 - pad to the maximum accepted segment count
+        parts.append(0)
+    return tuple(parts)
+
+
+class FirmwareRange(BaseModel):
+    """The firmware versions a profile is known to work with, inclusive bounds.
+
+    Both bounds are optional, but at least one must be present: a range that constrains nothing
+    is a claim nobody can check. The comparison is numeric per segment, so ``1.10`` is newer than
+    ``1.9``.
+
+    This is metadata for install/review: nothing refuses to load a profile because a device
+    reports an out-of-range firmware, because saying so is the review's job, not the loader's.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    min: str = ""
+    max: str = ""
+
+    @field_validator("min", "max")
+    @classmethod
+    def _valid_bound(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            return ""
+        _numeric_version(text)
+        return text
+
+    @model_validator(mode="after")
+    def _ordered(self) -> FirmwareRange:
+        if not self.min and not self.max:
+            raise ValueError("a firmware_range needs at least one of 'min' or 'max'")
+        if self.min and self.max and _numeric_version(self.min) > _numeric_version(self.max):
+            raise ValueError(f"firmware_range.min {self.min!r} is newer than max {self.max!r}")
+        return self
+
+    def contains(self, firmware: str) -> bool:
+        """True when ``firmware`` falls inside the declared bounds.
+
+        A firmware string that is not a dotted numeric version cannot be placed in the range,
+        so it is reported as not matching instead of raising: the caller is asking a question
+        about a device, not validating a profile.
+        """
+        try:
+            key = _numeric_version(firmware)
+        except ValueError:
+            return False
+        if self.min and key < _numeric_version(self.min):
+            return False
+        return not (self.max and key > _numeric_version(self.max))
 
 
 class CommandSpec(BaseModel):
@@ -121,6 +187,8 @@ class DeviceProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
+    version: str
+    firmware_range: FirmwareRange | None = None
     name: str = ""
     vendor: str = ""
     model: str = ""
@@ -141,6 +209,16 @@ class DeviceProfile(BaseModel):
             raise ValueError("a profile needs an id")
         if any(ch.isspace() for ch in text):
             raise ValueError(f"profile id {value!r} must not contain whitespace")
+        return text
+
+    @field_validator("version")
+    @classmethod
+    def _version(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("a profile needs a version")
+        if any(ch.isspace() for ch in text):
+            raise ValueError(f"profile version {value!r} must not contain whitespace")
         return text
 
     @field_validator("state_map")
