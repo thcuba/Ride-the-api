@@ -132,9 +132,20 @@ that silently does not exist is the failure this whole mechanism is meant to pre
 
 ## Where profiles live
 
-`core/device_profiles/` in a source checkout, and the same path inside the frozen bundle
-(`packaging/rta.spec` ships the directory). `load_profiles()` reads every `*.json` in it; a missing
-directory is not an error, it is simply no profiles.
+There are two directories:
+
+- **Shipped profiles** — `core/device_profiles/` in a source checkout, and the same path inside the
+  frozen bundle (`packaging/rta.spec` ships the directory). It is read-only once packaged.
+- **Installed profiles** — `<device_db_dir>/../profiles` (by default `./ridebase/profiles`), the
+  writable directory next to the device databases. `POST /api/ha/profiles` validates the body as a
+  profile and writes it there as `<id>.json` (atomically, replacing an earlier installed file for
+  the same id). Only the profile you send is installed: a body field such as `url` is refused by
+  the schema, and nothing is ever downloaded or fetched automatically.
+
+`load_profiles()` reads every `*.json` in both directories; an installed profile replaces a shipped
+one with the same `id`, so a reviewed newer version of a shipped profile can be installed without
+touching the bundle. A missing directory is not an error, it is simply no profiles. The preflight
+(`/api/ha/preflight?only=profiles`) reports both directories together.
 
 A profile is loaded by id, so a connector that serves several devices can be told which one to use:
 
@@ -150,8 +161,8 @@ connectors:
 
 1. Write the JSON. Start from the closest existing profile; give it an `id` and a `version`.
 2. `POST /api/ha/profiles/validate` until it is accepted.
-3. Drop it in `core/device_profiles/` (a reviewed install through the API is described in
-   `docs/api.md`).
+3. Install it with `POST /api/ha/profiles` (body: the profile JSON), or drop it in
+   `core/device_profiles/` for a shipped profile.
 4. `GET /api/ha/preflight?only=profiles` — it should be counted, and its checks should run.
 5. Point a connector at it with `profile_id`.
 

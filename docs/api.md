@@ -75,6 +75,7 @@
   - [Remove Intercept](#remove-intercept-delete-apidnsintercepthostname)
   - [Clear Discovery](#clear-discovery-delete-apidnsdiscovery)
 - [Cloud Independence](#cloud-independence)
+- [Device Profiles](#device-profiles)
 
 ---
 
@@ -1734,6 +1735,57 @@ Endpoints for verifying and managing device independence from the cloud vendor.
 | `POST` | `/api/independence/{device_id}/auto-switch` | Forces auto-switch to production |
 | `GET` | `/api/independence/{device_id}/export` | Exports patterns for backup |
 | `POST` | `/api/independence/{device_id}/import` | Imports patterns from backup |
+
+---
+
+## Device Profiles
+
+A profile describes how to talk to one device model (topics, state map, command builders,
+protocol, safety rule). Shipped profiles live in the read-only bundle; reviewed profiles
+installed at runtime live in `<device_db_dir>/../profiles` (default `./ridebase/profiles`)
+and override a shipped profile with the same `id`. Nothing is downloaded from a URL.
+See [Device Profiles](device-profiles.md) for the schema and the onboarding workflow.
+
+### List Profiles: `GET /api/ha/profiles`
+
+```json
+{ "profiles": [ { "id": "mova-dreame", "version": "1.0.0", "...": "..." } ],
+  "errors": [ { "source": "installed/broken.json", "reason": "..." } ],
+  "count": 1 }
+```
+
+An unreadable or invalid file appears in `errors` and does not hide the other profiles.
+
+### Profile Detail: `GET /api/ha/profiles/{profile_id}`
+
+Returns the profile plus the safety rule derived from it (`combined_rule()`), or `404`
+`{"error": "unknown profile"}`.
+
+### Validate Profile: `POST /api/ha/profiles/validate`
+
+Body is the profile JSON. `200` `{"valid": true, "profile": {...}}` when it validates;
+`422` `{"valid": false, "reason": "profile does not validate", "errors": [...]}` with
+`field`/`message`/`type` per problem; `400` for a non-JSON body. Writes nothing.
+
+### Install Profile: `POST /api/ha/profiles`
+
+Validates the same body as `/validate`, then atomically writes `<id>.json` in the installed
+profiles directory. Installation is always an explicit call with the profile in the body.
+
+```json
+{ "installed": true, "id": "my-device", "version": "1.0.0",
+  "path": ".../ridebase/profiles/my-device.json", "replaced": false,
+  "previous_version": null, "overrides_shipped": false }
+```
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Profile written; `replaced` reports an overwrite and `previous_version` the old version |
+| `400` | Body is not JSON |
+| `422` | Profile invalid, or `id` is not usable as a file name (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) |
+| `500` | The file could not be written |
+
+On failure nothing is written (`{"installed": false, "reason": "..."}` for 422/500).
 
 ---
 

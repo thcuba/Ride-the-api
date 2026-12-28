@@ -279,6 +279,48 @@ async def get_profile(profile_id: str) -> JSONResponse:
     return JSONResponse({"error": "unknown profile"}, status_code=404)
 
 
+def _invalid_profile_response(exc: Any) -> JSONResponse:
+    """Data, not exception text: which field is wrong and why (CodeQL py/stack-trace-exposure)."""
+    return JSONResponse(
+        {
+            "valid": False,
+            "reason": "profile does not validate",
+            "errors": [
+                {
+                    "field": ".".join(str(part) for part in error["loc"]),
+                    "message": error["msg"],
+                    "type": error["type"],
+                }
+                for error in exc.errors(include_url=False, include_input=False)
+            ],
+        },
+        status_code=422,
+    )
+
+
+async def _validated_profile(request: Request) -> tuple[Any, JSONResponse | None]:
+    """Parse and validate the request body as a profile, or return the error response."""
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    from core.device_profile import DeviceProfile  # noqa: PLC0415
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - un corpo illeggibile e' un errore di validazione
+        return None, JSONResponse(
+            {"valid": False, "reason": "body is not valid JSON"}, status_code=400
+        )
+    try:
+        return DeviceProfile.model_validate(body), None
+    except ValidationError as exc:
+        return None, _invalid_profile_response(exc)
+    except Exception:  # noqa: BLE001 - un difetto nostro non deve diventare un payload
+        logger.exception("La validazione di un profilo e' esplosa")
+        return None, JSONResponse(
+            {"valid": False, "reason": "profile validation failed"}, status_code=500
+        )
+
+
 @router.post("/api/ha/profiles/validate")
 async def validate_profile(request: Request) -> JSONResponse:
     """Valida un profilo prima di scriverlo su disco.
@@ -287,40 +329,42 @@ async def validate_profile(request: Request) -> JSONResponse:
     chi prepara un profilo per un dispositivo nuovo sa *adesso* cosa non va, invece di scoprirlo
     al primo comando rifiutato.
     """
-    from pydantic import ValidationError  # noqa: PLC0415
+    profile, error = await _validated_profile(request)
+    if error is not None:
+        return error
+    return JSONResponse({"valid": True, "profile": profile.to_dict()})
 
-    from core.device_profile import DeviceProfile  # noqa: PLC0415
 
+@router.post("/api/ha/profiles")
+async def install_profile(request: Request) -> JSONResponse:
+    """Installa un profilo gia' validato e rivisto nel direttorio locale dei profili.
+
+    Il corpo e' il profilo stesso: non si scarica niente da un indirizzo indicato dal corpo, e
+    l'installazione e' sempre un atto esplicito di chi chiama. Un profilo invalido non scrive
+    nulla; uno con lo stesso ``id`` di un profilo gia' installato lo sostituisce.
+    """
+    from core.device_profile import install_profile as write_profile  # noqa: PLC0415
+
+    profile, error = await _validated_profile(request)
+    if error is not None:
+        return error
     try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001 - un corpo illeggibile e' un errore di validazione
-        return JSONResponse({"valid": False, "reason": "body is not valid JSON"}, status_code=400)
-    try:
-        profile = DeviceProfile.model_validate(body)
-    except ValidationError as exc:
-        # Dati strutturati, non il testo dell'eccezione: chi chiama ha bisogno di sapere *quale
-        # campo* e *perche'*, e nient'altro (CodeQL py/stack-trace-exposure).
+        result = write_profile(profile)
+    except ValueError:
         return JSONResponse(
             {
-                "valid": False,
-                "reason": "profile does not validate",
-                "errors": [
-                    {
-                        "field": ".".join(str(part) for part in error["loc"]),
-                        "message": error["msg"],
-                        "type": error["type"],
-                    }
-                    for error in exc.errors(include_url=False, include_input=False)
-                ],
+                "installed": False,
+                "reason": "profile id is not installable as a file name",
+                "id": profile.id,
             },
             status_code=422,
         )
-    except Exception:  # noqa: BLE001 - un difetto nostro non deve diventare un payload
-        logger.exception("La validazione di un profilo e' esplosa")
+    except OSError:
+        logger.exception("L'installazione del profilo %s e' fallita", profile.id)
         return JSONResponse(
-            {"valid": False, "reason": "profile validation failed"}, status_code=500
+            {"installed": False, "reason": "profile could not be written"}, status_code=500
         )
-    return JSONResponse({"valid": True, "profile": profile.to_dict()})
+    return JSONResponse({"installed": True, **result})
 
 
 @router.post("/api/ha/devices/{device_id}/command")

@@ -26,19 +26,18 @@ others down.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from adapters.base.models import DeviceCapability
 from core.entity_model import CANONICAL_STATE_KEYS
 from core.safety import DEFAULT_EXEMPT, SafetyRule, parse_window
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -335,27 +334,125 @@ def load_profile(path: Path) -> DeviceProfile:
 
 
 def profiles_dir() -> Path:
-    """The directory profiles are read from, resolved for both source and frozen layouts."""
+    """The directory shipped profiles are read from, resolved for source and frozen layouts."""
     from core.paths import resource_path  # noqa: PLC0415 - only needed when loading
 
     return resource_path(DEFAULT_PROFILES_DIR)
 
 
-def load_profiles(directory: Path | None = None) -> tuple[list[DeviceProfile], list[ProfileError]]:
-    """Every valid profile in ``directory``, plus the errors of the ones that are not.
+def installed_profiles_dir() -> Path:
+    """The writable directory reviewed profiles are installed into.
 
-    A missing directory is not an error: a deployment with no profiles is the default, and it
-    must behave exactly as it did before profiles existed.
+    It lives next to the device databases (``<device_db_dir>/../profiles``), not inside the
+    frozen bundle: the shipped ``core/device_profiles`` directory is read-only once packaged,
+    and user-installed data must never be written next to executable resources.
     """
-    base = directory if directory is not None else profiles_dir()
+    from core.config import get_config  # noqa: PLC0415 - lazy, and optional in tests
+
+    try:
+        config = get_config()
+        base = getattr(getattr(config, "core", None), "device_db_dir", None) or "./ridebase/devices"
+    except Exception:  # noqa: BLE001 - no config file is a valid deployment; use the default
+        base = "./ridebase/devices"
+    return Path(base).parent / "profiles"
+
+
+def _read_dir(base: Path) -> tuple[list[DeviceProfile], list[ProfileError]]:
+    """Every readable profile in one directory, first id wins, broken files collected."""
     profiles: list[DeviceProfile] = []
     errors: list[ProfileError] = []
     if not base.is_dir():
         return profiles, errors
+    seen: set[str] = set()
     for path in sorted(base.glob("*.json")):
         try:
-            profiles.append(load_profile(path))
+            profile = load_profile(path)
         except ProfileError as exc:
             logger.warning("Device profile %s ignored: %s", exc.source, exc.reason)
             errors.append(exc)
+            continue
+        if profile.id in seen:
+            error = ProfileError(path.name, f"duplicate profile id {profile.id!r}")
+            logger.warning("Device profile %s ignored: %s", error.source, error.reason)
+            errors.append(error)
+            continue
+        seen.add(profile.id)
+        profiles.append(profile)
     return profiles, errors
+
+
+def _merge(shipped: list[DeviceProfile], installed: list[DeviceProfile]) -> list[DeviceProfile]:
+    """Installed profiles replace a shipped one with the same id, wherever it sits."""
+    merged = list(shipped)
+    index = {profile.id: position for position, profile in enumerate(merged)}
+    for profile in installed:
+        if profile.id in index:
+            merged[index[profile.id]] = profile
+        else:
+            index[profile.id] = len(merged)
+            merged.append(profile)
+    return merged
+
+
+def load_profiles(directory: Path | None = None) -> tuple[list[DeviceProfile], list[ProfileError]]:
+    """Every valid profile, plus the errors of the ones that are not.
+
+    With ``directory`` only that directory is read. Without it, the shipped profiles are read
+    first and the installed ones second; an installed profile replaces a shipped one with the
+    same id, because installing a newer reviewed version is the whole point of the directory.
+
+    A missing directory is not an error: a deployment with no profiles is the default, and it
+    must behave exactly as it did before profiles existed.
+    """
+    if directory is not None:
+        return _read_dir(directory)
+    shipped, shipped_errors = _read_dir(profiles_dir())
+    installed, installed_errors = _read_dir(installed_profiles_dir())
+    return _merge(shipped, installed), shipped_errors + installed_errors
+
+
+_INSTALLABLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def is_installable_id(profile_id: str) -> bool:
+    """True when ``profile_id`` is safe to use as a file name inside the installed directory."""
+    return bool(_INSTALLABLE_ID_RE.match(profile_id)) and ".." not in profile_id
+
+
+def install_profile(profile: DeviceProfile, directory: Path | None = None) -> dict[str, Any]:
+    """Write an already validated, explicitly reviewed profile to the installed directory.
+
+    Nothing is downloaded here: the caller passes the exact profile it reviewed. The file is
+    written atomically under ``<id>.json`` and replaces any earlier installed file for that id.
+    Raises ``ValueError`` for an id that cannot be a file name and ``OSError`` if the write
+    fails.
+    """
+    if not is_installable_id(profile.id):
+        raise ValueError(f"profile id {profile.id!r} is not installable as a file name")
+    target_dir = directory if directory is not None else installed_profiles_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / f"{profile.id}.json"
+    previous_version: str | None = None
+    if path.is_file():
+        try:
+            previous_version = load_profile(path).version
+        except ProfileError:
+            previous_version = None
+    shipped_ids = {item.id for item in _read_dir(profiles_dir())[0]}
+    payload = json.dumps(profile.to_dict(), indent=2, ensure_ascii=False) + "\n"
+    tmp = target_dir / f".{profile.id}.json.tmp"
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+    return {
+        "id": profile.id,
+        "version": profile.version,
+        "path": str(path),
+        "replaced": previous_version is not None,
+        "previous_version": previous_version,
+        "overrides_shipped": profile.id in shipped_ids,
+    }
