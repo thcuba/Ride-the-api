@@ -19,6 +19,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel, Field
+
 from adapters.base.models import DeviceCapability
 from core.connectors.base import ConnectorBase, ConnectorKind
 from core.connectors.registry import register_connector
@@ -254,14 +256,49 @@ def specs_from_config(entries: Iterable[dict[str, Any]]) -> list[HomeAssistantIm
     return result
 
 
+class HomeAssistantImportDeviceConfig(BaseModel):
+    """An appliance Home Assistant already knows, described by what it must become here.
+
+    ``entities`` maps a catalog state field to a Home Assistant entity; ``commands`` maps a catalog
+    command to a service call. Nothing is inferred: what is not written does not exist.
+    """
+
+    device_id: str
+    name: str = ""
+    model: str = ""
+    vendor: str = ""
+    poll_interval: int = 30
+    capabilities: list[str] = Field(default_factory=list)
+    entities: dict[str, str] = Field(default_factory=dict)
+    attributes: dict[str, str] = Field(default_factory=dict)
+    commands: dict[str, dict[str, str]] = Field(default_factory=dict)
+
+
+class HomeAssistantImportConfig(BaseModel):
+    """Borrow what an existing integration already knows (Haier, Hisense, anything)."""
+
+    base_url: str
+    token: str = ""
+    # Quiet hours for every device taken from this Home Assistant, as ``HH:MM-HH:MM``. A window
+    # that wraps midnight (``22:00-07:00``) is the normal case, not the exception. Stop and pause
+    # are never held: a house that cannot be told to stop is not a safe house.
+    quiet_hours: str | None = None
+    # An MQTT topic whose payload, read at the moment a delayed command would run, decides
+    # whether it still should. Judging at the start and not at the request is the whole point:
+    # a command queued at 21:59 must not fire at 22:01 because it was accepted at 21:59.
+    inhibit_topic: str | None = None
+    devices: list[HomeAssistantImportDeviceConfig] = Field(default_factory=list)
+
+
 @register_connector("homeassistant")
 def _from_config(section: Any) -> list[HomeAssistantConnector]:
     """Build one connector per configured Home Assistant; ``section`` is the list of entries."""
     from core.config import MissingSecretError, resolve_env_reference  # noqa: PLC0415
 
+    entries = section if isinstance(section, list | tuple) else [section] if section else []
     built: list[HomeAssistantConnector] = []
-    for entry in section or []:
-        payload = entry.model_dump()
+    for raw in entries:
+        payload = HomeAssistantImportConfig.model_validate(raw).model_dump()
         try:
             payload["token"] = resolve_env_reference(payload.get("token") or "")
         except MissingSecretError as exc:

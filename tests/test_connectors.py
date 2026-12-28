@@ -20,11 +20,11 @@ import pytest
 from adapters.base.models import DeviceCapability
 from core.config import (
     Config,
-    HomeAssistantImportConfig,
-    HomeAssistantImportDeviceConfig,
-    MideaDeviceConfig,
+    ConnectorsConfig,
     MissingSecretError,
+    mask_secrets,
     resolve_env_reference,
+    restore_masked_secrets,
 )
 from core.connectors import (
     ConnectorKind,
@@ -43,10 +43,19 @@ from core.connectors.discovery import (
 )
 from core.connectors.homeassistant import (
     HomeAssistantConnector,
+    HomeAssistantImportConfig,
+    HomeAssistantImportDeviceConfig,
     HomeAssistantImportSpec,
     specs_from_config,
 )
-from core.connectors.midea import FAN_VALUES, MODE_VALUES, MideaConnector, MideaDeviceSpec
+from core.connectors.midea import (
+    FAN_VALUES,
+    MODE_VALUES,
+    MideaConnector,
+    MideaConnectorConfig,
+    MideaDeviceConfig,
+    MideaDeviceSpec,
+)
 from core.connectors.registry import registered_names
 from core.device_catalog import CommandOutcome, configure_catalog, get_catalog
 from core.safety import get_safety_gate
@@ -425,37 +434,88 @@ def test_connectors_are_off_until_configured() -> None:
 
 def test_a_midea_appliance_without_token_is_skipped_with_a_reason() -> None:
     """Una V3 senza token/key non risponde a nulla: meglio dirlo che fingere che funzioni."""
-    config = Config()
-    config.connectors.midea.enabled = True
-    config.connectors.midea.devices = [MideaDeviceConfig(device_id=1, ip="192.168.178.50")]
+    config = Config.model_validate(
+        {
+            "connectors": {
+                "midea": {"enabled": True, "devices": [{"device_id": 1, "ip": "10.0.0.2"}]}
+            }
+        }
+    )
     assert build_connectors(config.connectors) == []
 
 
 def test_a_configured_midea_appliance_builds_a_connector() -> None:
-    config = Config()
-    config.connectors.midea.enabled = True
-    config.connectors.midea.devices = [
-        MideaDeviceConfig(device_id=1, ip="192.168.178.50", token="t", key="k")
-    ]
+    config = Config.model_validate(
+        {
+            "connectors": {
+                "midea": {
+                    "enabled": True,
+                    "devices": [{"device_id": 1, "ip": "10.0.0.2", "token": "t", "key": "k"}],
+                }
+            }
+        }
+    )
     built = build_connectors(config.connectors)
     assert [connector.name for connector in built] == ["midea"]
 
 
 def test_a_configured_home_assistant_import_builds_a_connector() -> None:
-    config = Config()
-    config.connectors.homeassistant = [
-        HomeAssistantImportConfig(
-            base_url="http://192.168.178.28:8123",
-            token="abc",
-            devices=[
-                HomeAssistantImportDeviceConfig(
-                    device_id="haier-washer", name="Lavatrice", entities={"state": "sensor.x"}
-                )
-            ],
-        )
-    ]
+    config = Config.model_validate(
+        {
+            "connectors": {
+                "homeassistant": [
+                    {
+                        "base_url": "http://192.168.178.28:8123",
+                        "token": "abc",
+                        "devices": [
+                            {
+                                "device_id": "washer-1",
+                                "name": "Lavatrice",
+                                "entities": {"state": "sensor.x"},
+                            }
+                        ],
+                    }
+                ]
+            }
+        }
+    )
     built = build_connectors(config.connectors)
     assert [connector.name for connector in built] == ["homeassistant"]
+
+
+def test_connector_sections_accept_models_and_plain_dicts() -> None:
+    midea = MideaConnectorConfig(
+        enabled=True, devices=[MideaDeviceConfig(device_id=1, ip="10.0.0.2", token="t", key="k")]
+    )
+    ha = HomeAssistantImportConfig(
+        base_url="http://192.168.178.28:8123",
+        token="abc",
+        devices=[
+            HomeAssistantImportDeviceConfig(device_id="washer-1", entities={"state": "sensor.x"})
+        ],
+    )
+    section = ConnectorsConfig.model_validate({"midea": midea, "homeassistant": [ha]})
+    assert sorted(c.name for c in build_connectors(section)) == ["homeassistant", "midea"]
+
+
+def test_a_connector_secret_survives_the_config_api_masking_round_trip() -> None:
+    config = Config.model_validate(
+        {
+            "connectors": {
+                "midea": {
+                    "enabled": True,
+                    "devices": [{"device_id": 1, "ip": "10.0.0.2", "token": "tok", "key": "k"}],
+                },
+                "homeassistant": [{"base_url": "http://ha:8123", "token": "abc"}],
+            }
+        }
+    )
+    dumped = config.model_dump(mode="json")
+    masked = mask_secrets(dumped)
+    assert masked["connectors"]["midea"]["devices"][0]["token"] == "********"
+    assert masked["connectors"]["homeassistant"][0]["token"] == "********"
+    restored = restore_masked_secrets(masked, dumped)
+    assert restored["connectors"] == dumped["connectors"]
 
 
 # ── infrastruttura: chiunque può aggiungere un connettore, e i segreti non escono ────────
@@ -518,11 +578,23 @@ def test_a_midea_appliance_whose_secret_is_missing_is_skipped_with_a_named_reaso
     monkeypatch: Any,
 ) -> None:
     monkeypatch.delenv("ACME_MIDEA_KEY", raising=False)
-    config = Config()
-    config.connectors.midea.enabled = True
-    config.connectors.midea.devices = [
-        MideaDeviceConfig(device_id=7, ip="192.168.178.50", token="t", key="${ACME_MIDEA_KEY}")
-    ]
+    config = Config.model_validate(
+        {
+            "connectors": {
+                "midea": {
+                    "enabled": True,
+                    "devices": [
+                        {
+                            "device_id": 7,
+                            "ip": "10.0.0.2",
+                            "token": "t",
+                            "key": "${ACME_MIDEA_KEY}",
+                        }
+                    ],
+                }
+            }
+        }
+    )
     assert build_connectors(config.connectors) == []
 
 

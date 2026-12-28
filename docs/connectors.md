@@ -75,9 +75,19 @@ A connector is small on purpose. Register it and it is picked up — **the core 
 name**:
 
 ```python
+from typing import Any
+
+from pydantic import BaseModel
+
 from core.connectors.base import ConnectorBase, ConnectorKind
 from core.connectors.registry import register_connector
 from core.device_catalog import CommandOutcome, get_catalog
+
+
+class AcmeConfig(BaseModel):
+    """The connector's own ``connectors.acme`` section: validated where it is consumed."""
+
+    enabled: bool = False
 
 
 class AcmeConnector(ConnectorBase):
@@ -100,9 +110,10 @@ class AcmeConnector(ConnectorBase):
 
 
 @register_connector("acme")
-def _from_config(section):
-    """``section`` is ``connectors.acme`` from the YAML; return None when not configured."""
-    return AcmeConnector() if getattr(section, "enabled", False) else None
+def _from_config(section: Any) -> AcmeConnector | None:
+    """``section`` is the raw ``connectors.acme`` section; return None when not configured."""
+    parsed = AcmeConfig.model_validate(section)
+    return AcmeConnector() if parsed.enabled else None
 ```
 
 Then in configuration:
@@ -113,8 +124,12 @@ connectors:
     enabled: true
 ```
 
-`ConnectorsConfig` accepts sections it does not know (`extra="allow"`), so a connector package
-installed with pip brings its own configuration shape.
+`ConnectorsConfig` accepts sections it does not know (`extra="allow"`) and keeps them as raw
+dicts, so a connector package installed with pip brings its own configuration shape. The engine
+defines no vendor schema in `core/config.py`: each connector owns a pydantic model next to its
+factory and validates its section with `model_validate`. A section that fails validation is
+logged and skipped by `build_from` without stopping the other connectors. The built-in
+connectors follow the same rule (`core/connectors/midea.py`, `mova.py`, `homeassistant.py`).
 
 ### As a separate package
 

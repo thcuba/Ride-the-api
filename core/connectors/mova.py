@@ -33,6 +33,8 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel, Field
+
 from adapters.base.models import DeviceCapability
 from core.connectors.base import ConnectorBase, ConnectorExchange, ConnectorKind
 from core.connectors.registry import register_connector
@@ -591,17 +593,48 @@ _DEFAULT_STATE_MAP: dict[str, str] = {
 }
 
 
+class MovaRobotConfig(BaseModel):
+    """One MOVA or Dreame robot, reachable on its own broker.
+
+    ``did`` is the robot's device id as it puts it in its own topics; ``password`` is the
+    per-device credential it was paired with, and is never logged. ``ca_file`` is the chain the
+    robot accepts: the vendor pins a private root, so the chain is the user's to supply and this
+    repository does not ship one.
+    """
+
+    device_id: str
+    did: int
+    host: str
+    port: int = 19974
+    name: str = ""
+    model: str = ""
+    vendor: str = "MOVA"
+    username: str = ""
+    password: str = ""
+    ca_file: str = ""
+    profile_id: str = ""
+    poll_interval: int = 60
+
+
+class MovaConnectorConfig(BaseModel):
+    """Robots of the MOVA/Dreame family, spoken to directly over their own MQTT broker."""
+
+    enabled: bool = False
+    devices: list[MovaRobotConfig] = Field(default_factory=list)
+
+
 @register_connector("mova")
 def _from_config(section: Any) -> list[MovaConnector]:
     """Build one connector per configured robot; ``section`` is the ``connectors.mova`` block."""
     from core.config import MissingSecretError, resolve_env_reference  # noqa: PLC0415
     from core.device_profile import load_profiles  # noqa: PLC0415
 
-    if not getattr(section, "enabled", False) or not getattr(section, "devices", None):
+    parsed = MovaConnectorConfig.model_validate(section)
+    if not parsed.enabled or not parsed.devices:
         return []
     profiles = {profile.id: profile for profile in load_profiles()[0]}
     built: list[MovaConnector] = []
-    for device in section.devices:
+    for device in parsed.devices:
         try:
             password = str(resolve_env_reference(device.password or ""))
         except MissingSecretError as exc:

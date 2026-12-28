@@ -367,7 +367,7 @@ class ObservabilityConfig(BaseModel):
 
 #: Exclusions shipped as defaults. They are **soft**: they yield to a name a
 #: registered adapter explicitly claims, so shipping an adapter is still enough to
-#: make its service interceptable (the ``shelly-*.local`` family lives inside
+#: make its service interceptable (a family's local hostnames usually live inside
 #: ``*.local``). An exclusion written by the operator is hard and wins over
 #: everything, adapter claims included, because overriding what someone typed by
 #: hand is exactly the kind of silence this project avoids.
@@ -421,8 +421,8 @@ class DNSConfig(BaseModel):
             "registered adapter claims), because an exclusion typed by hand must mean "
             "what it says. The values shipped by default are soft instead: they yield "
             "to a name an adapter explicitly claims, so shipping an adapter is still "
-            "enough to make its service interceptable -- the 'shelly-*.local' family "
-            "lives inside the default '*.local'. Time/OCSP/CRL and local names are here "
+            "enough to make its service interceptable -- such local hostnames usually "
+            "live inside the default '*.local'. Time/OCSP/CRL and local names are here "
             "by default: hijacking them only breaks devices without teaching anything."
         ),
     )
@@ -838,111 +838,15 @@ class HomeAssistantDeviceConfig(BaseModel):
     commands: dict[str, dict[str, int]] = Field(default_factory=dict)
 
 
-class MideaDeviceConfig(BaseModel):
-    """One Midea appliance on the LAN.
-
-    ``token`` and ``key`` are per-device and come from the Midea cloud **once** (MSmartHome,
-    NetHomePlus or Meiju); after that the cloud is not needed. Without them a V3 device answers
-    nothing, so an empty pair is refused at startup rather than silently never working.
-    """
-
-    device_id: int
-    ip: str
-    token: str = ""
-    key: str = ""
-    name: str = ""
-    port: int = 6445
-    device_type: int = 0xAC
-    protocol: int = 3
-    model: str = ""
-    subtype: int = 1
-    customize: str = ""
-    poll_interval: int = 30
-
-
-class MideaConnectorConfig(BaseModel):
-    """ride-the-api talks to Midea appliances directly, no cloud in the middle."""
-
-    enabled: bool = False
-    devices: list[MideaDeviceConfig] = Field(default_factory=list)
-
-
-class HomeAssistantImportDeviceConfig(BaseModel):
-    """An appliance Home Assistant already knows, described by what it must become here.
-
-    ``entities`` maps a catalog state field to a Home Assistant entity; ``commands`` maps a catalog
-    command to a service call. Nothing is inferred: what is not written does not exist.
-    """
-
-    device_id: str
-    name: str = ""
-    model: str = ""
-    vendor: str = ""
-    poll_interval: int = 30
-    capabilities: list[str] = Field(default_factory=list)
-    entities: dict[str, str] = Field(default_factory=dict)
-    attributes: dict[str, str] = Field(default_factory=dict)
-    commands: dict[str, dict[str, str]] = Field(default_factory=dict)
-
-
-class HomeAssistantImportConfig(BaseModel):
-    """Borrow what an existing integration already knows (Haier, Hisense, anything)."""
-
-    base_url: str
-    token: str = ""
-    # Quiet hours for every device taken from this Home Assistant, as ``HH:MM-HH:MM``. A window
-    # that wraps midnight (``22:00-07:00``) is the normal case, not the exception. Stop and pause
-    # are never held: a house that cannot be told to stop is not a safe house.
-    quiet_hours: str | None = None
-    # An MQTT topic whose payload, read at the moment a delayed command would run, decides
-    # whether it still should. Judging at the start and not at the request is the whole point:
-    # a command queued at 21:59 must not fire at 22:01 because it was accepted at 21:59.
-    inhibit_topic: str | None = None
-    devices: list[HomeAssistantImportDeviceConfig] = Field(default_factory=list)
-
-
-class MovaRobotConfig(BaseModel):
-    """One MOVA or Dreame robot, reachable on its own broker.
-
-    ``did`` is the robot's device id as it puts it in its own topics; ``password`` is the
-    per-device credential it was paired with, and is never logged. ``ca_file`` is the chain the
-    robot accepts: the vendor pins a private root, so the chain is the user's to supply and this
-    repository does not ship one.
-    """
-
-    device_id: str
-    did: int
-    host: str
-    port: int = 19974
-    name: str = ""
-    model: str = ""
-    vendor: str = "MOVA"
-    username: str = ""
-    password: str = ""
-    ca_file: str = ""
-    profile_id: str = ""
-    poll_interval: int = 60
-
-
-class MovaConnectorConfig(BaseModel):
-    """Robots of the MOVA/Dreame family, spoken to directly over their own MQTT broker."""
-
-    enabled: bool = False
-    devices: list[MovaRobotConfig] = Field(default_factory=list)
-
-
 class ConnectorsConfig(BaseModel):
     """Devices ride-the-api talks *to*, instead of waiting to be talked to.
 
     ``extra="allow"`` on purpose: un connettore installato come pacchetto separato porta la propria
-    sezione di configurazione senza che questo file debba conoscerla.
+    sezione di configurazione senza che questo file debba conoscerla. Every connector, built-in or
+    third-party, owns its own config model next to its factory and validates the raw dict it gets.
     """
 
     model_config = ConfigDict(extra="allow")
-
-    midea: MideaConnectorConfig = Field(default_factory=MideaConnectorConfig)
-    mova: MovaConnectorConfig = Field(default_factory=MovaConnectorConfig)
-    homeassistant: list[HomeAssistantImportConfig] = Field(default_factory=list)
 
 
 class HomeAssistantConfig(BaseModel):

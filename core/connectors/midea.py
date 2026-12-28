@@ -25,6 +25,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel, Field
+
 from adapters.base.models import DeviceCapability
 from core.connectors.base import ConnectorBase, ConnectorKind
 from core.connectors.registry import register_connector
@@ -296,6 +298,35 @@ _COMMANDS: dict[str, Callable[[Any, Any], None]] = {
 }
 
 
+class MideaDeviceConfig(BaseModel):
+    """One Midea appliance on the LAN.
+
+    ``token`` and ``key`` are per-device and come from the Midea cloud **once** (MSmartHome,
+    NetHomePlus or Meiju); after that the cloud is not needed. Without them a V3 device answers
+    nothing, so an empty pair is refused at startup rather than silently never working.
+    """
+
+    device_id: int
+    ip: str
+    token: str = ""
+    key: str = ""
+    name: str = ""
+    port: int = 6445
+    device_type: int = 0xAC
+    protocol: int = 3
+    model: str = ""
+    subtype: int = 1
+    customize: str = ""
+    poll_interval: int = 30
+
+
+class MideaConnectorConfig(BaseModel):
+    """ride-the-api talks to Midea appliances directly, no cloud in the middle."""
+
+    enabled: bool = False
+    devices: list[MideaDeviceConfig] = Field(default_factory=list)
+
+
 @register_connector("midea")
 def _from_config(section: Any) -> MideaConnector | None:
     """Build from the ``connectors.midea`` section, skipping what cannot work.
@@ -303,12 +334,13 @@ def _from_config(section: Any) -> MideaConnector | None:
     Un dispositivo senza ``token``/``key`` non risponde a niente su un V3, quindi viene saltato con
     il motivo nel log invece di essere registrato e mai funzionante.
     """
-    if not getattr(section, "enabled", False) or not getattr(section, "devices", None):
+    parsed = MideaConnectorConfig.model_validate(section)
+    if not parsed.enabled or not parsed.devices:
         return None
     from core.config import MissingSecretError, resolve_env_reference  # noqa: PLC0415
 
     specs = []
-    for device in section.devices:
+    for device in parsed.devices:
         if not device.token or not device.key:
             logger.warning(
                 "Midea: %s senza token/key, saltato (un V3 non risponde senza)", device.device_id
