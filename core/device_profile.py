@@ -26,18 +26,18 @@ others down.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+import re
+from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from adapters.base.models import DeviceCapability
 from core.entity_model import CANONICAL_STATE_KEYS
 from core.safety import DEFAULT_EXEMPT, SafetyRule, parse_window
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,71 @@ logger = logging.getLogger(__name__)
 DEFAULT_PROFILES_DIR = "core/device_profiles"
 
 _CANONICAL = frozenset(CANONICAL_STATE_KEYS)
+_NUMERIC_VERSION_RE = re.compile(r"^\d+(?:\.\d+){0,5}$")
+
+
+def _numeric_version(value: str) -> tuple[int, ...]:
+    """A dotted numeric version as a comparable tuple, trailing zeros trimmed.
+
+    ``1.0`` and ``1.0.0`` compare equal; ``1.10`` is newer than ``1.9`` (string order would say
+    the opposite). Anything that is not dotted digits is refused rather than guessed at.
+    """
+    text = value.strip()
+    if not _NUMERIC_VERSION_RE.match(text):
+        raise ValueError(f"{value!r} is not a dotted numeric version (e.g. '1.0.0')")
+    parts = [int(part) for part in text.split(".")]
+    while len(parts) < 6:  # noqa: PLR2004 - pad to the maximum accepted segment count
+        parts.append(0)
+    return tuple(parts)
+
+
+class FirmwareRange(BaseModel):
+    """The firmware versions a profile is known to work with, inclusive bounds.
+
+    Both bounds are optional, but at least one must be present: a range that constrains nothing
+    is a claim nobody can check. The comparison is numeric per segment, so ``1.10`` is newer than
+    ``1.9``.
+
+    This is metadata for install/review: nothing refuses to load a profile because a device
+    reports an out-of-range firmware, because saying so is the review's job, not the loader's.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    min: str = ""
+    max: str = ""
+
+    @field_validator("min", "max")
+    @classmethod
+    def _valid_bound(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            return ""
+        _numeric_version(text)
+        return text
+
+    @model_validator(mode="after")
+    def _ordered(self) -> FirmwareRange:
+        if not self.min and not self.max:
+            raise ValueError("a firmware_range needs at least one of 'min' or 'max'")
+        if self.min and self.max and _numeric_version(self.min) > _numeric_version(self.max):
+            raise ValueError(f"firmware_range.min {self.min!r} is newer than max {self.max!r}")
+        return self
+
+    def contains(self, firmware: str) -> bool:
+        """True when ``firmware`` falls inside the declared bounds.
+
+        A firmware string that is not a dotted numeric version cannot be placed in the range,
+        so it is reported as not matching instead of raising: the caller is asking a question
+        about a device, not validating a profile.
+        """
+        try:
+            key = _numeric_version(firmware)
+        except ValueError:
+            return False
+        if self.min and key < _numeric_version(self.min):
+            return False
+        return not (self.max and key > _numeric_version(self.max))
 
 
 class CommandSpec(BaseModel):
@@ -121,6 +186,8 @@ class DeviceProfile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str
+    version: str
+    firmware_range: FirmwareRange | None = None
     name: str = ""
     vendor: str = ""
     model: str = ""
@@ -141,6 +208,16 @@ class DeviceProfile(BaseModel):
             raise ValueError("a profile needs an id")
         if any(ch.isspace() for ch in text):
             raise ValueError(f"profile id {value!r} must not contain whitespace")
+        return text
+
+    @field_validator("version")
+    @classmethod
+    def _version(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("a profile needs a version")
+        if any(ch.isspace() for ch in text):
+            raise ValueError(f"profile version {value!r} must not contain whitespace")
         return text
 
     @field_validator("state_map")
@@ -183,50 +260,35 @@ class DeviceProfile(BaseModel):
         for name, spec in self.commands.items():
             rule = spec.safety
             if rule is None:
-                rule = SafetyRule(name=f"{self.id}:{name}", exempt=set(DEFAULT_EXEMPT))
+                exempt = set(DEFAULT_EXEMPT) | ({name} if spec.exempt else set())
+                rule = SafetyRule(name=f"{self.id}:{name}", exempt=exempt)
             rules[name] = rule
         return rules
 
     def combined_rule(self) -> SafetyRule | None:
         """One rule for the whole device, for the catalog's single-rule-per-device gate.
 
-        The catalog applies one rule per device, so the profile's per-command rules are merged
-        into the union of what they allow. A command that declares nothing contributes nothing,
-        which is the same as today's behaviour for an undeclared device.
+        The gate applies one rule per device. A device-wide rule keeps the *when* (quiet
+        hours, inhibit key, exempt set) and dispatches the *what* (ranges, choices,
+        required, forbidden keys) to the per-command entry, so two commands constraining
+        the same key never overwrite each other.
         """
-        rules = [rule for rule in self.safety_rules().values() if rule is not None]
-        if not rules:
+        commands = self.safety_rules()
+        if not commands:
             return None
-        allowed: set[str] | None = set()
-        required: set[str] = set()
-        ranges: dict[str, tuple[float, float]] = {}
-        choices: dict[str, Any] = {}
-        forbidden: set[str] = set()
         exempt: set[str] = set()
         quiet_hours: str | None = None
         inhibit_key: str | None = None
-        for rule in rules:
-            if rule.allowed_keys is None:
-                allowed = None
-            elif allowed is not None:
-                allowed |= set(rule.allowed_keys)
-            required |= set(rule.required_keys)
-            ranges.update(rule.ranges)
-            choices.update(rule.choices)
-            forbidden |= set(rule.forbidden)
+        for rule in commands.values():
             exempt |= set(rule.exempt)
             quiet_hours = quiet_hours or rule.quiet_hours
             inhibit_key = inhibit_key or rule.inhibit_key
         return SafetyRule(
             name=f"{self.id}:profile",
-            allowed_keys=allowed,
-            required_keys=required,
-            ranges=ranges,
-            choices=choices,
-            forbidden=forbidden,
             quiet_hours=quiet_hours,
             inhibit_key=inhibit_key,
             exempt=exempt,
+            commands=commands,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -257,27 +319,125 @@ def load_profile(path: Path) -> DeviceProfile:
 
 
 def profiles_dir() -> Path:
-    """The directory profiles are read from, resolved for both source and frozen layouts."""
+    """The directory shipped profiles are read from, resolved for source and frozen layouts."""
     from core.paths import resource_path  # noqa: PLC0415 - only needed when loading
 
     return resource_path(DEFAULT_PROFILES_DIR)
 
 
-def load_profiles(directory: Path | None = None) -> tuple[list[DeviceProfile], list[ProfileError]]:
-    """Every valid profile in ``directory``, plus the errors of the ones that are not.
+def installed_profiles_dir() -> Path:
+    """The writable directory reviewed profiles are installed into.
 
-    A missing directory is not an error: a deployment with no profiles is the default, and it
-    must behave exactly as it did before profiles existed.
+    It lives next to the device databases (``<device_db_dir>/../profiles``), not inside the
+    frozen bundle: the shipped ``core/device_profiles`` directory is read-only once packaged,
+    and user-installed data must never be written next to executable resources.
     """
-    base = directory if directory is not None else profiles_dir()
+    from core.config import get_config  # noqa: PLC0415 - lazy, and optional in tests
+
+    try:
+        config = get_config()
+        base = getattr(getattr(config, "core", None), "device_db_dir", None) or "./ridebase/devices"
+    except Exception:  # noqa: BLE001 - no config file is a valid deployment; use the default
+        base = "./ridebase/devices"
+    return Path(base).parent / "profiles"
+
+
+def _read_dir(base: Path) -> tuple[list[DeviceProfile], list[ProfileError]]:
+    """Every readable profile in one directory, first id wins, broken files collected."""
     profiles: list[DeviceProfile] = []
     errors: list[ProfileError] = []
     if not base.is_dir():
         return profiles, errors
+    seen: set[str] = set()
     for path in sorted(base.glob("*.json")):
         try:
-            profiles.append(load_profile(path))
+            profile = load_profile(path)
         except ProfileError as exc:
             logger.warning("Device profile %s ignored: %s", exc.source, exc.reason)
             errors.append(exc)
+            continue
+        if profile.id in seen:
+            error = ProfileError(path.name, f"duplicate profile id {profile.id!r}")
+            logger.warning("Device profile %s ignored: %s", error.source, error.reason)
+            errors.append(error)
+            continue
+        seen.add(profile.id)
+        profiles.append(profile)
     return profiles, errors
+
+
+def _merge(shipped: list[DeviceProfile], installed: list[DeviceProfile]) -> list[DeviceProfile]:
+    """Installed profiles replace a shipped one with the same id, wherever it sits."""
+    merged = list(shipped)
+    index = {profile.id: position for position, profile in enumerate(merged)}
+    for profile in installed:
+        if profile.id in index:
+            merged[index[profile.id]] = profile
+        else:
+            index[profile.id] = len(merged)
+            merged.append(profile)
+    return merged
+
+
+def load_profiles(directory: Path | None = None) -> tuple[list[DeviceProfile], list[ProfileError]]:
+    """Every valid profile, plus the errors of the ones that are not.
+
+    With ``directory`` only that directory is read. Without it, the shipped profiles are read
+    first and the installed ones second; an installed profile replaces a shipped one with the
+    same id, because installing a newer reviewed version is the whole point of the directory.
+
+    A missing directory is not an error: a deployment with no profiles is the default, and it
+    must behave exactly as it did before profiles existed.
+    """
+    if directory is not None:
+        return _read_dir(directory)
+    shipped, shipped_errors = _read_dir(profiles_dir())
+    installed, installed_errors = _read_dir(installed_profiles_dir())
+    return _merge(shipped, installed), shipped_errors + installed_errors
+
+
+_INSTALLABLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def is_installable_id(profile_id: str) -> bool:
+    """True when ``profile_id`` is safe to use as a file name inside the installed directory."""
+    return bool(_INSTALLABLE_ID_RE.match(profile_id)) and ".." not in profile_id
+
+
+def install_profile(profile: DeviceProfile, directory: Path | None = None) -> dict[str, Any]:
+    """Write an already validated, explicitly reviewed profile to the installed directory.
+
+    Nothing is downloaded here: the caller passes the exact profile it reviewed. The file is
+    written atomically under ``<id>.json`` and replaces any earlier installed file for that id.
+    Raises ``ValueError`` for an id that cannot be a file name and ``OSError`` if the write
+    fails.
+    """
+    if not is_installable_id(profile.id):
+        raise ValueError(f"profile id {profile.id!r} is not installable as a file name")
+    target_dir = directory if directory is not None else installed_profiles_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / f"{profile.id}.json"
+    previous_version: str | None = None
+    if path.is_file():
+        try:
+            previous_version = load_profile(path).version
+        except ProfileError:
+            previous_version = None
+    shipped_ids = {item.id for item in _read_dir(profiles_dir())[0]}
+    payload = json.dumps(profile.to_dict(), indent=2, ensure_ascii=False) + "\n"
+    tmp = target_dir / f".{profile.id}.json.tmp"
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        if tmp.exists():
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+    return {
+        "id": profile.id,
+        "version": profile.version,
+        "path": str(path),
+        "replaced": previous_version is not None,
+        "previous_version": previous_version,
+        "overrides_shipped": profile.id in shipped_ids,
+    }

@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from adapters.jsonmqtt.codec import Envelope, TopicSchema
+from core.jsonmqtt_codec import Envelope, TopicSchema
 
 if TYPE_CHECKING:
     from collections.abc import Callable

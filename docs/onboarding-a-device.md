@@ -9,6 +9,10 @@ Worked example: a **a consumer IoT device** (`192.168.1.77`) that talks to
 `ats.iot.vendor-cloud.example` (a vendor cloud IoT broker, MQTT over WSS on **443**). The measured results of
 that run are at the bottom.
 
+If the device speaks the local JSON-over-MQTT dialect instead, the cloud-independent path is
+[generic onboarding](generic-onboarding.md): a reviewed profile plus the `jsonmqtt` connector, no
+per-model code and no vendor cloud.
+
 ## 0. What has to be true before starting
 
 | Piece | Why it is needed |
@@ -194,5 +198,6 @@ open           the device has to be power-cycled to retry its cloud connection; 
 - [Deployment](deployment.md) — capability, DNS interception, both deployment shapes
 - [Architecture](architecture.md) — DNS interception, request lifecycle, learning/production
 - [Verification](verification.md) — the request/response path proved end to end
+- [Generic onboarding](generic-onboarding.md) — profile-driven, cloud-independent onboarding for JSON-over-MQTT devices
 - [API](api.md) — device, pattern and health endpoints used above, plus the capture import
   response shape

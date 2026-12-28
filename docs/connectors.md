@@ -75,9 +75,19 @@ A connector is small on purpose. Register it and it is picked up — **the core 
 name**:
 
 ```python
+from typing import Any
+
+from pydantic import BaseModel
+
 from core.connectors.base import ConnectorBase, ConnectorKind
 from core.connectors.registry import register_connector
 from core.device_catalog import CommandOutcome, get_catalog
+
+
+class AcmeConfig(BaseModel):
+    """The connector's own ``connectors.acme`` section: validated where it is consumed."""
+
+    enabled: bool = False
 
 
 class AcmeConnector(ConnectorBase):
@@ -100,9 +110,10 @@ class AcmeConnector(ConnectorBase):
 
 
 @register_connector("acme")
-def _from_config(section):
-    """``section`` is ``connectors.acme`` from the YAML; return None when not configured."""
-    return AcmeConnector() if getattr(section, "enabled", False) else None
+def _from_config(section: Any) -> AcmeConnector | None:
+    """``section`` is the raw ``connectors.acme`` section; return None when not configured."""
+    parsed = AcmeConfig.model_validate(section)
+    return AcmeConnector() if parsed.enabled else None
 ```
 
 Then in configuration:
@@ -113,8 +124,13 @@ connectors:
     enabled: true
 ```
 
-`ConnectorsConfig` accepts sections it does not know (`extra="allow"`), so a connector package
-installed with pip brings its own configuration shape.
+`ConnectorsConfig` accepts sections it does not know (`extra="allow"`) and keeps them as raw
+dicts, so a connector package installed with pip brings its own configuration shape. The engine
+defines no vendor schema in `core/config.py`: each connector owns a pydantic model next to its
+factory and validates its section with `model_validate`. A section that fails validation is
+logged and skipped by `build_from` without stopping the other connectors. The built-in
+connectors follow the same rule (`core/connectors/midea.py`, `mova.py`, `homeassistant.py`,
+`jsonmqtt.py`).
 
 ### As a separate package
 
@@ -147,9 +163,64 @@ package must not stop your devices from starting.
 | `midea` | native | Midea M-Smart on 6445, encrypted V3, via [`midea-local`](https://github.com/rokam/midea-local) (MIT) | Wired and unit-tested; **not yet verified on a real appliance** |
 | `homeassistant` | borrowed | Imports appliances from an existing Home Assistant integration (Haier via `haismart`, anything else) | Wired and unit-tested against a fake Home Assistant |
 | `mova` | native | MOVA and Dreame robot vacuums, spoken to directly on their own MQTT broker (19974 / 19973) | Wired and unit-tested against a fake broker; **not yet verified on a real robot** |
+| `jsonmqtt` | native | Generic JSON-over-MQTT devices described by a profile (property writes, actions, state, cycles, polling) | Wired and unit-tested against a fake client and an embedded broker; **not yet verified on real hardware** |
 
 Report the result when you try one on real hardware — including when it fails. A connector that
 claims more than it has been shown to do is worse than an honest gap.
+
+## Generic JSON-over-MQTT devices
+
+Many LAN devices speak a small JSON dialect over MQTT: a state topic they publish to, a command
+topic they take writes on, and a request/reply envelope around property get/set and action calls.
+`jsonmqtt` is the connector for all of them. There is no per-model code: the device is described by
+a profile, and the profile supplies the state map, the command handlers, the cycle fields and the
+checks. The same connector serves any number of devices, each paired with its own profile.
+
+```yaml
+connectors:
+  jsonmqtt:
+    enabled: true
+    devices:
+      - device_id: station-1
+        host: 192.168.1.50
+        port: 1883
+        model: G1
+        vendor: ""
+        name: Station
+        username: user
+        password: ${STATION_MQTT_PASSWORD} # env var, not the value
+        profile_id: example-air-quality-station
+        poll_interval: 60
+        mapping_file: /data/station-mapping.json # optional overlay
+```
+
+The connector needs the `mqtt` extra (`paho-mqtt`); without it the device is reported with that
+message and nothing else breaks. Secrets are `${VAR}` references resolved at startup; a missing
+variable skips the device with a warning that names the variable, never the value.
+
+How a profile drives it:
+
+- **Topics** ? the state subscription pattern defaults to `/{channel}/{device_id}/{uid}/{model}/{region}/`
+  across the `status`, `props`, `properties_changed`, `event_occured` and `event` channels. The
+  command topic comes from `command_topic_pattern` in the profile or the mapping overlay, or the
+  default `/ctrl/{device_id}/`.
+- **State** ? payload entries are translated through the profile's `state_map` (`air_quality` reads
+  `aqi`, which is not a canonical key on its own). Without a profile only canonical keys pass
+  through unchanged.
+- **Commands** ? a handler of the form `set:<siid>:<piid>` writes the property through the
+  device's set method (`set_properties` by default) with enum values encoded via the mapping;
+  any other handler is looked up in the mapping's `actions` table and sent as the device's action
+  method (`action` by default) with the input list. Replies are matched by request id; a non-zero
+  result code is `refused`, a missing reply is `timeout`.
+- **Cycles** ? when the profile declares `cycles`, a running program that finishes records a cycle
+  with its duration and energy.
+
+The shipped example is `core/device_profiles/example-air-quality-station.json`: a vendor-neutral
+station with power, mode, fan speed, air quality, energy and cycle history. It is installed in the
+installed profiles directory and paired with the device by `profile_id`. Like the other connectors,
+this one is unit-tested against a fake client and an embedded broker but **not yet verified on real
+hardware**; `docs/verification.md` tracks what is still open. The step-by-step path from a profile
+to a working device is [generic onboarding](generic-onboarding.md).
 
 ## The MOVA/Dreame robot
 

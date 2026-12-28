@@ -114,6 +114,9 @@ nginx on port 443 → loop-free cloud forwarding via dedicated DNS (8.8.8.8/1.1.
 | [Protocol Servers](docs/protocol-servers.md) | MQTT, CoAP, Modbus, WebSocket, Raw TCP, bridges |
 | [TLS Frontend](docs/tls-frontend.md) | Present the certificate chain a device pins, relay to a backend |
 | [JSON-over-MQTT mapping](docs/jsonmqtt-mapping.md) | Map a device's `siid`/`piid` vocabulary without touching code |
+| [Device profiles](docs/device-profiles.md) | Reviewed profile JSON: capabilities, state map, commands, cycles, safety |
+| [Connectors](docs/connectors.md) | Connector model and the `jsonmqtt` dialect for generic JSON-over-MQTT devices |
+| [Generic onboarding](docs/generic-onboarding.md) | Profile → validate → install → onboard → entities/discovery → command, end to end |
 | [Onboarding a device](docs/onboarding-a-device.md) | Take one real device under the proxy, step by step, with the checks |
 | [Contributing](CONTRIBUTING.md) | Dev setup, tests/linters, PR workflow |
 

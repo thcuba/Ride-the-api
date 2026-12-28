@@ -26,6 +26,7 @@ from core.llm.profiles import (
 from core.llm.prompts import (
     build_decipher_prompt,
     build_params_prompt,
+    build_profile_draft_prompt,
     build_validation_prompt,
     get_default_db_schema,
     get_recent_patterns,
@@ -51,6 +52,7 @@ __all__ = [
     "_strict_true",
     "build_decipher_prompt",
     "build_params_prompt",
+    "build_profile_draft_prompt",
     "build_validation_prompt",
     "call_single_profile",
     "execute_profile_chain",

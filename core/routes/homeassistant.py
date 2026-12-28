@@ -38,6 +38,20 @@ def _catalog() -> Any:
 router = APIRouter(tags=["homeassistant"])
 
 
+def _homeassistant_config() -> Any:
+    """The live ``homeassistant`` section, read from the server's config manager.
+
+    ``core.server`` has no module-level ``config``: the config lives on
+    ``server.config_manager.config`` and is swapped when the file is reloaded.
+    Reading a missing attribute here used to turn "broker configured" into a 409.
+    """
+    from core import server  # noqa: PLC0415 - lazy, come per gli altri router
+
+    config_manager = getattr(server, "config_manager", None)
+    config = getattr(config_manager, "config", None)
+    return getattr(config, "homeassistant", None)
+
+
 @router.get("/api/ha/devices")
 async def list_devices() -> JSONResponse:
     """Every known device, with capabilities, last known state and the entities it implies.
@@ -101,13 +115,14 @@ async def mqtt_discovery_publish() -> JSONResponse:
 
     Senza un broker configurato non si inventa un indirizzo: si dice che manca.
     """
-    from core import server  # noqa: PLC0415 - lazy, come per gli altri router
     from core.mqtt_discovery import (  # noqa: PLC0415
+        DEFAULT_DISCOVERY_PREFIX,
+        DEFAULT_NODE_ID,
         DiscoveryConfig,
         MqttDiscoveryPublisher,
     )
 
-    section = getattr(getattr(server, "config", None), "homeassistant", None)
+    section = _homeassistant_config()
     if section is None or not getattr(section, "host", ""):
         return JSONResponse(
             {"success": False, "error": "no MQTT broker configured under 'homeassistant'"},
@@ -120,8 +135,8 @@ async def mqtt_discovery_publish() -> JSONResponse:
             port=int(section.port),
             username=section.username,
             password=section.password,
-            discovery_prefix=section.discovery_prefix,
-            node_id=section.node_id,
+            discovery_prefix=getattr(section, "discovery_prefix", None) or DEFAULT_DISCOVERY_PREFIX,
+            node_id=getattr(section, "node_id", None) or DEFAULT_NODE_ID,
         )
     )
     sent = 0
@@ -279,6 +294,48 @@ async def get_profile(profile_id: str) -> JSONResponse:
     return JSONResponse({"error": "unknown profile"}, status_code=404)
 
 
+def _invalid_profile_response(exc: Any) -> JSONResponse:
+    """Data, not exception text: which field is wrong and why (CodeQL py/stack-trace-exposure)."""
+    return JSONResponse(
+        {
+            "valid": False,
+            "reason": "profile does not validate",
+            "errors": [
+                {
+                    "field": ".".join(str(part) for part in error["loc"]),
+                    "message": error["msg"],
+                    "type": error["type"],
+                }
+                for error in exc.errors(include_url=False, include_input=False)
+            ],
+        },
+        status_code=422,
+    )
+
+
+async def _validated_profile(request: Request) -> tuple[Any, JSONResponse | None]:
+    """Parse and validate the request body as a profile, or return the error response."""
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    from core.device_profile import DeviceProfile  # noqa: PLC0415
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - un corpo illeggibile e' un errore di validazione
+        return None, JSONResponse(
+            {"valid": False, "reason": "body is not valid JSON"}, status_code=400
+        )
+    try:
+        return DeviceProfile.model_validate(body), None
+    except ValidationError as exc:
+        return None, _invalid_profile_response(exc)
+    except Exception:  # noqa: BLE001 - un difetto nostro non deve diventare un payload
+        logger.exception("La validazione di un profilo e' esplosa")
+        return None, JSONResponse(
+            {"valid": False, "reason": "profile validation failed"}, status_code=500
+        )
+
+
 @router.post("/api/ha/profiles/validate")
 async def validate_profile(request: Request) -> JSONResponse:
     """Valida un profilo prima di scriverlo su disco.
@@ -287,40 +344,221 @@ async def validate_profile(request: Request) -> JSONResponse:
     chi prepara un profilo per un dispositivo nuovo sa *adesso* cosa non va, invece di scoprirlo
     al primo comando rifiutato.
     """
-    from pydantic import ValidationError  # noqa: PLC0415
+    profile, error = await _validated_profile(request)
+    if error is not None:
+        return error
+    return JSONResponse({"valid": True, "profile": profile.to_dict()})
 
-    from core.device_profile import DeviceProfile  # noqa: PLC0415
+
+def _draft_error(
+    reason: str, status_code: int, errors: list[dict[str, str]] | None = None
+) -> JSONResponse:
+    return JSONResponse(
+        {"valid": False, "reason": reason, "errors": errors or [], "installed": False},
+        status_code=status_code,
+    )
+
+
+def _parse_draft_body(  # noqa: PLR0911
+    body: Any,
+) -> tuple[dict[str, Any], dict[str, Any], list[Any], bool, str | None] | JSONResponse:
+    """Extract and shape-check the draft request fields (CodeQL: never echo input back)."""
+    meta = body.get("meta", {})
+    mapping = body.get("mapping", {})
+    samples = body.get("samples", [])
+    if not isinstance(meta, dict):
+        return _draft_error("meta must be an object", 400)
+    if not isinstance(mapping, dict):
+        return _draft_error("mapping must be an object", 400)
+    if not isinstance(samples, list):
+        return _draft_error("samples must be a list", 400)
+    if any(not isinstance(sample, dict) for sample in samples):
+        return _draft_error("every sample must be an object", 400)
+    use_llm = body.get("use_llm", False)
+    if not isinstance(use_llm, bool):
+        return _draft_error("use_llm must be a boolean", 400)
+    profile = body.get("profile")
+    if profile is not None and not isinstance(profile, str):
+        return _draft_error("profile must be a string", 400)
+    return meta, mapping, samples, use_llm, profile.strip() if profile else None
+
+
+async def _llm_draft_fields(
+    meta: dict[str, Any],
+    mapping: dict[str, Any],
+    samples: list[Any],
+    preferred: str | None,
+) -> tuple[dict[str, Any] | None, str | None, JSONResponse | None]:
+    """Ask the configured LLM for draft fields; raw provider errors stay in the log."""
+    from core import server  # noqa: PLC0415
+    from core.llm.parser import _parse_llm_json  # noqa: PLC0415
+    from core.llm.prompts import build_profile_draft_prompt  # noqa: PLC0415
+
+    service = getattr(server, "llm_decipher_service", None)
+    if not service:
+        return None, None, _draft_error("Service not ready", 503)
+    if not service.is_enabled():
+        return None, None, _draft_error("LLM deciphering is disabled", 409)
+    if not service.available_profiles(preferred):
+        return None, None, _draft_error("no enabled LLM profile", 409)
+    prompt = build_profile_draft_prompt(meta, mapping, samples, observed=None)
+    result = await service.call_profile_chain(prompt=prompt, preferred=preferred)
+    if not result.get("success"):
+        logger.warning("LLM profile draft failed: %s", result.get("error", ""))
+        return None, None, _draft_error("LLM draft failed", 502)
+    llm_fields = _parse_llm_json(result.get("content", ""))
+    if llm_fields is None:
+        logger.warning("LLM profile draft was not a JSON object")
+        return None, None, _draft_error("LLM returned an unparseable draft", 502)
+    used_profile = result.get("profile")
+    return llm_fields, used_profile if isinstance(used_profile, str) else None, None
+
+
+@router.post("/api/ha/profiles/draft")
+async def draft_profile_route(request: Request) -> JSONResponse:
+    """Progetta un profilo candidato dal traffico osservato, senza scrivere niente su disco.
+
+    Le regole deterministiche leggono gli stessi payload che capisce il connettore
+    JSON-over-MQTT; con ``use_llm: true`` un LLM propone i campi che le regole non hanno
+    saputo dedurre. Il risultato e' una proposta da rivedere: l'installazione resta
+    l'atto esplicito ``POST /api/ha/profiles``, e nessun percorso di draft scrive file,
+    registra dispositivi o pubblica discovery.
+    """
+    from core.profile_draft import draft_profile  # noqa: PLC0415
 
     try:
         body = await request.json()
-    except Exception:  # noqa: BLE001 - un corpo illeggibile e' un errore di validazione
-        return JSONResponse({"valid": False, "reason": "body is not valid JSON"}, status_code=400)
+    except Exception:  # noqa: BLE001 - un corpo illeggibile e' un errore del chiamante
+        return _draft_error("body is not valid JSON", 400)
+    if not isinstance(body, dict):
+        return _draft_error("body must be a JSON object", 400)
+    parsed = _parse_draft_body(body)
+    if isinstance(parsed, JSONResponse):
+        return parsed
+    meta, mapping, samples, use_llm, preferred = parsed
+
+    llm_fields: dict[str, Any] | None = None
+    llm_profile: str | None = None
+    if use_llm:
+        llm_fields, llm_profile, error = await _llm_draft_fields(meta, mapping, samples, preferred)
+        if error is not None:
+            return error
+
+    result = draft_profile(
+        meta=meta,
+        mapping=mapping,
+        samples=samples,
+        llm_fields=llm_fields,
+        llm_profile=llm_profile,
+    )
+    if result["valid"]:
+        return JSONResponse(result)
+    return JSONResponse({**result, "reason": "draft does not validate"}, status_code=422)
+
+
+@router.post("/api/ha/profiles")
+async def install_profile(request: Request) -> JSONResponse:
+    """Installa un profilo gia' validato e rivisto nel direttorio locale dei profili.
+
+    Il corpo e' il profilo stesso: non si scarica niente da un indirizzo indicato dal corpo, e
+    l'installazione e' sempre un atto esplicito di chi chiama. Un profilo invalido non scrive
+    nulla; uno con lo stesso ``id`` di un profilo gia' installato lo sostituisce.
+    """
+    from core.device_profile import install_profile as write_profile  # noqa: PLC0415
+
+    profile, error = await _validated_profile(request)
+    if error is not None:
+        return error
     try:
-        profile = DeviceProfile.model_validate(body)
-    except ValidationError as exc:
-        # Dati strutturati, non il testo dell'eccezione: chi chiama ha bisogno di sapere *quale
-        # campo* e *perche'*, e nient'altro (CodeQL py/stack-trace-exposure).
+        result = write_profile(profile)
+    except ValueError:
         return JSONResponse(
             {
-                "valid": False,
-                "reason": "profile does not validate",
-                "errors": [
-                    {
-                        "field": ".".join(str(part) for part in error["loc"]),
-                        "message": error["msg"],
-                        "type": error["type"],
-                    }
-                    for error in exc.errors(include_url=False, include_input=False)
-                ],
+                "installed": False,
+                "reason": "profile id is not installable as a file name",
+                "id": profile.id,
             },
             status_code=422,
         )
-    except Exception:  # noqa: BLE001 - un difetto nostro non deve diventare un payload
-        logger.exception("La validazione di un profilo e' esplosa")
+    except OSError:
+        logger.exception("L'installazione del profilo %s e' fallita", profile.id)
         return JSONResponse(
-            {"valid": False, "reason": "profile validation failed"}, status_code=500
+            {"installed": False, "reason": "profile could not be written"}, status_code=500
         )
-    return JSONResponse({"valid": True, "profile": profile.to_dict()})
+    return JSONResponse({"installed": True, **result})
+
+
+@router.post("/api/ha/profiles/{profile_id}/onboard")
+async def onboard_profile_route(profile_id: str, request: Request) -> JSONResponse:
+    """Trasforma un profilo gia' caricato in un dispositivo usabile, senza rami per produttore.
+
+    Il catalogo registra il dispositivo e la regola di sicurezza dichiarata dal profilo, il
+    modello delle entita' deduce le entita' Home Assistant dalle capability, e i payload di
+    discovery MQTT nascono da quelle entita'. Tutto questo e' locale e non tocca la rete.
+
+    Con ``?publish=true`` i payload vengono anche pubblicati sul broker configurato in
+    ``homeassistant``; senza un broker la risposta e' 409 invece di inventare un indirizzo.
+    Un handler gia' presente sul dispositivo nel catalogo viene conservato.
+    """
+    from core.device_profile import load_profiles  # noqa: PLC0415
+    from core.mqtt_discovery import (  # noqa: PLC0415
+        DEFAULT_DISCOVERY_PREFIX,
+        DEFAULT_NODE_ID,
+        DiscoveryConfig,
+        MqttDiscoveryPublisher,
+    )
+    from core.onboarding import DiscoveryPublishError  # noqa: PLC0415
+    from core.onboarding import onboard_profile as run_onboarding  # noqa: PLC0415
+
+    profiles, _errors = load_profiles()
+    profile = next((item for item in profiles if item.id == profile_id), None)
+    if profile is None:
+        return JSONResponse({"error": "unknown profile", "profile_id": profile_id}, status_code=404)
+
+    query = request.query_params
+    publish = str(query.get("publish", "")).lower() in {"1", "true", "yes"}
+    firmware_version = query.get("firmware_version") or None
+    section = _homeassistant_config()
+    discovery_prefix = getattr(section, "discovery_prefix", None) or DEFAULT_DISCOVERY_PREFIX
+    node_id = getattr(section, "node_id", None) or DEFAULT_NODE_ID
+
+    publisher: Any = None
+    try:
+        if publish:
+            if section is None or not getattr(section, "host", ""):
+                return JSONResponse(
+                    {"success": False, "error": "no MQTT broker configured under 'homeassistant'"},
+                    status_code=409,
+                )
+            publisher = MqttDiscoveryPublisher(
+                DiscoveryConfig(
+                    host=section.host,
+                    port=int(section.port),
+                    username=section.username,
+                    password=section.password,
+                    discovery_prefix=discovery_prefix,
+                    node_id=node_id,
+                )
+            )
+        result = run_onboarding(
+            profile,
+            discovery_prefix=discovery_prefix,
+            node_id=node_id,
+            firmware_version=firmware_version,
+            publisher=publisher,
+        )
+    except DiscoveryPublishError:
+        # Il testo dell'eccezione (host, porta o credenziali del broker) resta nel log del modulo.
+        return JSONResponse(
+            {"success": False, "error": "MQTT discovery publish failed"}, status_code=502
+        )
+    except Exception:  # noqa: BLE001 - un difetto nostro non deve diventare un payload
+        logger.exception("L'onboarding del profilo %s e' esploso", profile.id)
+        return JSONResponse({"onboarded": False, "reason": "onboarding failed"}, status_code=500)
+    finally:
+        if publisher is not None:
+            publisher.close()
+    return JSONResponse(result)
 
 
 @router.post("/api/ha/devices/{device_id}/command")

@@ -46,6 +46,7 @@ def test_llm_package_exports() -> None:
         "_strict_true",
         "build_decipher_prompt",
         "build_params_prompt",
+        "build_profile_draft_prompt",
         "build_validation_prompt",
         "execute_profile_chain",
         "get_available_profiles",

@@ -61,6 +61,8 @@ Live verification is not decoration: it found defects the suite could not.
 - A run against **one named physical device and firmware version**: DNS interception of a real
   device, its own certificate handling and retry logic, and its behaviour across a real reboot.
 - Pattern extraction by a **real LLM** from real vendor traffic, end to end.
+- The generic **JSON-over-MQTT connector** (`jsonmqtt`) and profile onboarding end to end: verified only against a fake client and an embedded broker, never on real hardware.
+- **Profile drafting** (`POST /api/ha/profiles/draft`): deterministic rules and the LLM merge path are covered by `tests/test_profile_draft.py` with a fake OpenAI-compatible client (`tests/test_profile_draft.py`), never against a real LLM provider; prompt redaction is asserted on the prompt text, not on provider logs.
 - A container recreation with the shipped `deploy/` compose file (the restart case is covered
   by rebuilding the database manager on the same directory, not by Docker).
 

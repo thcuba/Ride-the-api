@@ -75,6 +75,7 @@
   - [Remove Intercept](#remove-intercept-delete-apidnsintercepthostname)
   - [Clear Discovery](#clear-discovery-delete-apidnsdiscovery)
 - [Cloud Independence](#cloud-independence)
+- [Device Profiles](#device-profiles)
 
 ---
 
@@ -1734,6 +1735,151 @@ Endpoints for verifying and managing device independence from the cloud vendor.
 | `POST` | `/api/independence/{device_id}/auto-switch` | Forces auto-switch to production |
 | `GET` | `/api/independence/{device_id}/export` | Exports patterns for backup |
 | `POST` | `/api/independence/{device_id}/import` | Imports patterns from backup |
+
+---
+
+## Device Profiles
+
+A profile describes how to talk to one device model (topics, state map, command builders,
+protocol, safety rule). Shipped profiles live in the read-only bundle; reviewed profiles
+installed at runtime live in `<device_db_dir>/../profiles` (default `./ridebase/profiles`)
+and override a shipped profile with the same `id`. Nothing is downloaded from a URL.
+See [Device Profiles](device-profiles.md) for the schema and the onboarding workflow.
+
+### List Profiles: `GET /api/ha/profiles`
+
+```json
+{ "profiles": [ { "id": "mova-dreame", "version": "1.0.0", "...": "..." } ],
+  "errors": [ { "source": "installed/broken.json", "reason": "..." } ],
+  "count": 1 }
+```
+
+An unreadable or invalid file appears in `errors` and does not hide the other profiles.
+
+### Profile Detail: `GET /api/ha/profiles/{profile_id}`
+
+Returns the profile plus the safety rule derived from it (`combined_rule()`), or `404`
+`{"error": "unknown profile"}`. The top-level rule carries the device-wide quiet hours, inhibit
+key and exempt set; parameter constraints (ranges, choices, required keys) live in its per-command
+`commands` table, one entry per command that declares a `safety` rule.
+
+### Validate Profile: `POST /api/ha/profiles/validate`
+
+Body is the profile JSON. `200` `{"valid": true, "profile": {...}}` when it validates;
+`422` `{"valid": false, "reason": "profile does not validate", "errors": [...]}` with
+`field`/`message`/`type` per problem; `400` for a non-JSON body. Writes nothing.
+
+### Draft Profile: `POST /api/ha/profiles/draft`
+
+Builds a candidate profile from observed traffic (the same payloads the `jsonmqtt` connector
+decodes), optionally blending fields that a configured LLM proposes. It **never writes, installs,
+registers or publishes anything**: `installed` is always `false` and `provenance.installed` is
+always `false`. Installing remains the explicit `POST /api/ha/profiles` call.
+
+```json
+{
+  "meta": {"id": "my-device", "name": "My Device", "vendor": "Acme", "version": "1.0.0"},
+  "mapping": {"enums": {"mode": {"1": "auto", "2": "quiet"}}},
+  "samples": [{"payload": {"siid": 2, "piid": 1, "value": true}}],
+  "use_llm": false,
+  "profile": "default"
+}
+```
+
+All fields are optional. `meta`, `mapping` and `samples` must be objects/lists of objects;
+`use_llm` must be a boolean; `profile` (the preferred LLM profile for `use_llm: true`) must be a
+string. Unknown fields inside `meta` are ignored with a warning. Samples are the decoded MQTT
+payloads, not raw wire bytes.
+
+```json
+{
+  "draft": {"id": "my-device", "version": "1.0.0", "...": "..."},
+  "valid": true,
+  "errors": [],
+  "warnings": ["This is a draft proposal: review it before installing; nothing was written or installed."],
+  "provenance": {
+    "source": "rules", "rules_fields": ["capabilities", "commands", "state_map"],
+    "llm_fields": [], "llm_profile": null,
+    "samples": 3, "properties": 2, "actions": 1, "installed": false
+  },
+  "installed": false
+}
+```
+
+`provenance.source` is `rules`, `llm`, `llm+rules` or `none`; `rules_fields` and `llm_fields` list
+which parts of the draft each source produced. Deterministic rules only produce evidence-backed
+mappings: a property seen only as a command target is not given a made-up state mapping, an
+inferred `set_fan_speed` range is annotated as inferred, and safety rules proposed by an LLM are
+kept but named `<profile>-<command>` unless the LLM supplies a name. Cycles proposed by the LLM
+are ignored unless both their `program_key` and `outcome_key` exist in the state map. When no
+capability can be inferred the draft declares `generic` and warns.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Draft returned; `valid` is `true`; nothing was written |
+| `400` | Body is not JSON, is not an object, or a field has the wrong shape |
+| `409` | `use_llm: true` but deciphering is disabled or no enabled LLM profile matches |
+| `422` | Draft built but does not validate (`valid: false`, `reason: "draft does not validate"`, `errors`); raw draft returned for inspection, nothing written |
+| `502` | `use_llm: true` and the model call failed or returned unparseable content (provider error text stays in the server log) |
+| `503` | `use_llm: true` and the decipher service is not ready |
+
+### Install Profile: `POST /api/ha/profiles`
+
+Validates the same body as `/validate`, then atomically writes `<id>.json` in the installed
+profiles directory. Installation is always an explicit call with the profile in the body.
+
+```json
+{ "installed": true, "id": "my-device", "version": "1.0.0",
+  "path": ".../ridebase/profiles/my-device.json", "replaced": false,
+  "previous_version": null, "overrides_shipped": false }
+```
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Profile written; `replaced` reports an overwrite and `previous_version` the old version |
+| `400` | Body is not JSON |
+| `422` | Profile invalid, or `id` is not usable as a file name (`[A-Za-z0-9][A-Za-z0-9._-]{0,63}`) |
+| `500` | The file could not be written |
+
+On failure nothing is written (`{"installed": false, "reason": "..."}` for 422/500).
+
+### Onboard Profile: `POST /api/ha/profiles/{profile_id}/onboard`
+
+Runs the generic onboarding pipeline for a profile that `load_profiles()` already sees (shipped
+or installed): registers the device and its declared safety rule in the catalog, derives the
+Home Assistant entities from the profile's capabilities, and builds the MQTT discovery payloads.
+No vendor branch is involved: a second model is just another profile.
+
+Query parameters:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `publish` | `true`/`1`/`yes` also publishes the discovery payloads to the broker configured under `homeassistant`; omitted = dry run, nothing touches the network |
+| `firmware_version` | Optional version to compare with the profile's `firmware_range` |
+
+```json
+{ "onboarded": true,
+  "profile": { "id": "mova-dreame", "version": "1.0.0", "firmware_range": null },
+  "firmware": { "reported": null, "range": null, "matches": null },
+  "device": { "device_id": "mova-dreame", "vendor": "MOVA", "...": "..." },
+  "entities": [ { "entity_id": "mova-dreame_vacuum", "platform": "vacuum", "...": "..." } ],
+  "count": 3,
+  "discovery": [ { "topic": "homeassistant/vacuum/.../config", "payload": { "...": "..." } } ],
+  "discovery_count": 3,
+  "published": null }
+```
+
+`published` is the number of discovery messages sent, or `null` for a dry run. Re-onboarding is
+idempotent and keeps an existing command handler on the same device; a device with no handler is
+registered read-only and answers `no_handler` to commands.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Onboarded; the body is the result above |
+| `404` | `{"error": "unknown profile"}` |
+| `409` | `publish=true` without a broker configured under `homeassistant` (`{"success": false, "error": "..."}`); nothing is registered |
+| `502` | Onboarded, but the broker refused the discovery publish; the broker exception text stays in the log (`{"success": false, "error": "MQTT discovery publish failed"}`) |
+| `500` | Unexpected failure; the detail stays in the log (`{"onboarded": false, "reason": "onboarding failed"}`) |
 
 ---
 

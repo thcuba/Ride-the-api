@@ -1,0 +1,78 @@
+{
+  "id": "example-air-quality-station",
+  "version": "1.0.0",
+  "firmware_range": {
+    "min": "1.0.0",
+    "max": "3.9.9"
+  },
+  "name": "Generic air quality station",
+  "vendor": "",
+  "model": "generic",
+  "connector": "jsonmqtt",
+  "protocol": "jsonmqtt-mqtt",
+  "capabilities": [
+    "temperature_control",
+    "mode_control",
+    "fan_speed_control",
+    "air_quality_sensor",
+    "power_monitoring",
+    "cycle_history"
+  ],
+  "state_map": {
+    "power": "power",
+    "mode": "mode",
+    "fan_speed": "fan_speed",
+    "air_quality": "aqi",
+    "power_watts": "power_watts",
+    "energy": "energy",
+    "status": "status"
+  },
+  "commands": {
+    "turn_on": {
+      "handler": "set:2:1",
+      "exempt": true
+    },
+    "turn_off": {
+      "handler": "set:2:1",
+      "exempt": true
+    },
+    "set_mode": {
+      "handler": "set:2:2",
+      "deferrable": true,
+      "safety": {
+        "name": "example-air-quality-mode",
+        "choices": {
+          "value": ["off", "auto", "cool"]
+        }
+      }
+    },
+    "set_fan_speed": {
+      "handler": "set:2:3",
+      "deferrable": true,
+      "safety": {
+        "name": "example-air-quality-fan-speed",
+        "ranges": {
+          "value": [0, 4]
+        }
+      }
+    },
+    "reset_filter": {
+      "handler": "reset_filter",
+      "exempt": true
+    }
+  },
+  "cycles": {
+    "program_key": "mode",
+    "outcome_key": "status",
+    "energy_key": "energy",
+    "event_kind": "cycle_done"
+  },
+  "checks": [
+    {
+      "id": "jsonmqtt.broker",
+      "kind": "tcp",
+      "target": "device:1883",
+      "message": "the device's MQTT broker must answer on its port"
+    }
+  ]
+}

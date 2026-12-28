@@ -20,6 +20,8 @@ from core.connectors.mova import (
     PROPERTIES,
     STATE_NAMES,
     MovaConnector,
+    MovaConnectorConfig,
+    MovaRobotConfig,
     MovaRobotSpec,
     _action_input,
     _from_config,
@@ -616,55 +618,42 @@ def test_specs_are_built_from_plain_dictionaries() -> None:
 
 
 def test_a_disabled_section_builds_nothing() -> None:
-    class _Section:
-        enabled = False
-        devices: list[Any] = []
-
-    assert _from_config(_Section()) == []
+    assert _from_config({"enabled": False, "devices": []}) == []
 
 
 def test_a_missing_secret_skips_the_robot() -> None:
-    class _Device:
-        device_id = "r1"
-        did = 7
-        host = "10.0.0.1"
-        port = 19974
-        name = ""
-        model = ""
-        vendor = "MOVA"
-        username = ""
-        password = "${RTA_TEST_MISSING_SECRET}"
-        ca_file = ""
-        profile_id = ""
-        poll_interval = 60
-
-    class _Section:
-        enabled = True
-        devices = [_Device()]
-
-    assert _from_config(_Section()) == []
+    section = {
+        "enabled": True,
+        "devices": [
+            {
+                "device_id": "r1",
+                "did": 7,
+                "host": "10.0.0.1",
+                "password": "${RTA_TEST_MISSING_SECRET}",
+            }
+        ],
+    }
+    assert _from_config(section) == []
 
 
 def test_a_configured_robot_becomes_a_connector() -> None:
-    class _Device:
-        device_id = "r1"
-        did = 7
-        host = "10.0.0.1"
-        port = 19974
-        name = "Cucina"
-        model = "L10s"
-        vendor = "MOVA"
-        username = "user"
-        password = ""
-        ca_file = ""
-        profile_id = "mova-dreame"
-        poll_interval = 30
-
-    class _Section:
-        enabled = True
-        devices = [_Device()]
-
-    built = _from_config(_Section())
+    section = MovaConnectorConfig(
+        enabled=True,
+        devices=[
+            MovaRobotConfig(
+                device_id="r1",
+                did=7,
+                host="10.0.0.1",
+                name="Cucina",
+                model="L10s",
+                vendor="MOVA",
+                username="user",
+                profile_id="mova-dreame",
+                poll_interval=30,
+            )
+        ],
+    )
+    built = _from_config(section)
     assert len(built) == 1
     assert built[0].report().profile_id == "mova-dreame"
 

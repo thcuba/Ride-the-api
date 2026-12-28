@@ -34,10 +34,12 @@ Original work: Copyright (c) JustAnotherPU -- MIT License.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable  # noqa: TC003 - pydantic resolves it for CommandSpec
+from collections.abc import Sequence  # noqa: TC003 - pydantic resolves it for CommandSpec
 from dataclasses import dataclass, field
 from datetime import datetime, time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
+
+from pydantic import Field
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -78,18 +80,21 @@ class SafetyRule:
     disturbed; a window whose end is before its start wraps past midnight.
     ``inhibit_key`` -- a state field that, when truthy, holds every non-exempt command.
     ``exempt`` -- commands never held by ``quiet_hours`` or ``inhibit_key``.
+    ``commands`` -- derived per-command rules of a device-wide rule; parameter checks are
+    dispatched to the entry named by the command being validated.
     """
 
     name: str
     allowed_keys: set[str] | None = None
     required_keys: set[str] = field(default_factory=set)
     ranges: dict[str, tuple[float, float]] = field(default_factory=dict)
-    choices: dict[str, Iterable[Any]] = field(default_factory=dict)
+    choices: dict[str, Sequence[Any]] = field(default_factory=dict)
     forbidden: set[str] = field(default_factory=set)
     max_depth: int = DEFAULT_MAX_DEPTH
     quiet_hours: str | None = None
     inhibit_key: str | None = None
     exempt: set[str] = field(default_factory=lambda: set(DEFAULT_EXEMPT))
+    commands: Annotated[dict[str, SafetyRule], Field(exclude=True)] = field(default_factory=dict)
 
     def is_exempt(self, command: str | None) -> bool:
         """True when ``command`` may run even inside a quiet window or an inhibit."""
@@ -219,17 +224,18 @@ def check(
     if not isinstance(params, dict):
         raise CommandDenied(rule.name, "params must be an object")
 
-    if _depth(params) > rule.max_depth:
-        raise CommandDenied(rule.name, f"payload nested deeper than {rule.max_depth}")
+    effective = rule.commands.get(command, rule) if command is not None else rule
+    if _depth(params) > effective.max_depth:
+        raise CommandDenied(effective.name, f"payload nested deeper than {effective.max_depth}")
 
-    _check_forbidden(params, rule)
-    _check_required(params, rule)
-    _check_ranges(params, rule)
-    _check_choices(params, rule)
+    _check_forbidden(params, effective)
+    _check_required(params, effective)
+    _check_ranges(params, effective)
+    _check_choices(params, effective)
     _check_window(rule, command, now)
     _check_inhibit(rule, command, state)
 
-    canonical = _canonical(params, rule)
+    canonical = _canonical(params, effective)
     logger.debug("safety: rule=%s command=%s keys=%s", rule.name, command, sorted(canonical))
     return canonical
 

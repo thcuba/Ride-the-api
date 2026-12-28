@@ -1,5 +1,6 @@
 {
   "id": "mova-dreame",
+  "version": "1.0.0",
   "name": "MOVA / Dreame robot vacuum",
   "vendor": "MOVA",
   "model": "generic",
