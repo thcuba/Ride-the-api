@@ -367,6 +367,80 @@ async def install_profile(request: Request) -> JSONResponse:
     return JSONResponse({"installed": True, **result})
 
 
+@router.post("/api/ha/profiles/{profile_id}/onboard")
+async def onboard_profile_route(profile_id: str, request: Request) -> JSONResponse:
+    """Trasforma un profilo gia' caricato in un dispositivo usabile, senza rami per produttore.
+
+    Il catalogo registra il dispositivo e la regola di sicurezza dichiarata dal profilo, il
+    modello delle entita' deduce le entita' Home Assistant dalle capability, e i payload di
+    discovery MQTT nascono da quelle entita'. Tutto questo e' locale e non tocca la rete.
+
+    Con ``?publish=true`` i payload vengono anche pubblicati sul broker configurato in
+    ``homeassistant``; senza un broker la risposta e' 409 invece di inventare un indirizzo.
+    Un handler gia' presente sul dispositivo nel catalogo viene conservato.
+    """
+    from core import server  # noqa: PLC0415 - lazy, come per gli altri router
+    from core.device_profile import load_profiles  # noqa: PLC0415
+    from core.mqtt_discovery import (  # noqa: PLC0415
+        DEFAULT_DISCOVERY_PREFIX,
+        DEFAULT_NODE_ID,
+        DiscoveryConfig,
+        MqttDiscoveryPublisher,
+    )
+    from core.onboarding import DiscoveryPublishError  # noqa: PLC0415
+    from core.onboarding import onboard_profile as run_onboarding  # noqa: PLC0415
+
+    profiles, _errors = load_profiles()
+    profile = next((item for item in profiles if item.id == profile_id), None)
+    if profile is None:
+        return JSONResponse({"error": "unknown profile", "profile_id": profile_id}, status_code=404)
+
+    query = request.query_params
+    publish = str(query.get("publish", "")).lower() in {"1", "true", "yes"}
+    firmware_version = query.get("firmware_version") or None
+    section = getattr(getattr(server, "config", None), "homeassistant", None)
+    discovery_prefix = getattr(section, "discovery_prefix", None) or DEFAULT_DISCOVERY_PREFIX
+    node_id = getattr(section, "node_id", None) or DEFAULT_NODE_ID
+
+    publisher: Any = None
+    try:
+        if publish:
+            if section is None or not getattr(section, "host", ""):
+                return JSONResponse(
+                    {"success": False, "error": "no MQTT broker configured under 'homeassistant'"},
+                    status_code=409,
+                )
+            publisher = MqttDiscoveryPublisher(
+                DiscoveryConfig(
+                    host=section.host,
+                    port=int(section.port),
+                    username=section.username,
+                    password=section.password,
+                    discovery_prefix=discovery_prefix,
+                    node_id=node_id,
+                )
+            )
+        result = run_onboarding(
+            profile,
+            discovery_prefix=discovery_prefix,
+            node_id=node_id,
+            firmware_version=firmware_version,
+            publisher=publisher,
+        )
+    except DiscoveryPublishError:
+        # Il testo dell'eccezione (host, porta o credenziali del broker) resta nel log del modulo.
+        return JSONResponse(
+            {"success": False, "error": "MQTT discovery publish failed"}, status_code=502
+        )
+    except Exception:  # noqa: BLE001 - un difetto nostro non deve diventare un payload
+        logger.exception("L'onboarding del profilo %s e' esploso", profile.id)
+        return JSONResponse({"onboarded": False, "reason": "onboarding failed"}, status_code=500)
+    finally:
+        if publisher is not None:
+            publisher.close()
+    return JSONResponse(result)
+
+
 @router.post("/api/ha/devices/{device_id}/command")
 async def send_command(device_id: str, request: Request) -> JSONResponse:
     """Send one command to a device through its adapter's handler.

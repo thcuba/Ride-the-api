@@ -1787,6 +1787,44 @@ profiles directory. Installation is always an explicit call with the profile in 
 
 On failure nothing is written (`{"installed": false, "reason": "..."}` for 422/500).
 
+### Onboard Profile: `POST /api/ha/profiles/{profile_id}/onboard`
+
+Runs the generic onboarding pipeline for a profile that `load_profiles()` already sees (shipped
+or installed): registers the device and its declared safety rule in the catalog, derives the
+Home Assistant entities from the profile's capabilities, and builds the MQTT discovery payloads.
+No vendor branch is involved: a second model is just another profile.
+
+Query parameters:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `publish` | `true`/`1`/`yes` also publishes the discovery payloads to the broker configured under `homeassistant`; omitted = dry run, nothing touches the network |
+| `firmware_version` | Optional version to compare with the profile's `firmware_range` |
+
+```json
+{ "onboarded": true,
+  "profile": { "id": "mova-dreame", "version": "1.0.0", "firmware_range": null },
+  "firmware": { "reported": null, "range": null, "matches": null },
+  "device": { "device_id": "mova-dreame", "vendor": "MOVA", "...": "..." },
+  "entities": [ { "entity_id": "mova-dreame_vacuum", "platform": "vacuum", "...": "..." } ],
+  "count": 3,
+  "discovery": [ { "topic": "homeassistant/vacuum/.../config", "payload": { "...": "..." } } ],
+  "discovery_count": 3,
+  "published": null }
+```
+
+`published` is the number of discovery messages sent, or `null` for a dry run. Re-onboarding is
+idempotent and keeps an existing command handler on the same device; a device with no handler is
+registered read-only and answers `no_handler` to commands.
+
+| Status | Meaning |
+|--------|---------|
+| `200` | Onboarded; the body is the result above |
+| `404` | `{"error": "unknown profile"}` |
+| `409` | `publish=true` without a broker configured under `homeassistant` (`{"success": false, "error": "..."}`); nothing is registered |
+| `502` | Onboarded, but the broker refused the discovery publish; the broker exception text stays in the log (`{"success": false, "error": "MQTT discovery publish failed"}`) |
+| `500` | Unexpected failure; the detail stays in the log (`{"onboarded": false, "reason": "onboarding failed"}`) |
+
 ---
 
 ## References

@@ -211,6 +211,9 @@ Le tre leggono lo stesso `core/entity_model.py`: non possono divergere su che co
 broker ma vuole vedere che cosa il hub direbbe, o a chi pubblica con i propri strumenti.
 `POST /api/ha/mqtt/discovery/publish` pubblica sul broker configurato nella sezione `homeassistant`
 della configurazione, e risponde `409` se quel broker non c'è invece di inventare un indirizzo.
+`POST /api/ha/profiles/{id}/onboard` fa la stessa cosa per il solo dispositivo descritto da un
+profilo, partendo dal profilo stesso: catalogo, entità e discovery nascono dai dati del profilo,
+e `?publish=true` li manda al broker (le altre chiamate restano in locale, senza rete).
 
 La discovery MQTT è **di sola lettura**: il payload contiene solo chiavi che Home Assistant
 riconosce (`unique_id`, `name`, `device`, `device_class`, `unit_of_measurement`,
@@ -250,6 +253,9 @@ Verificato, senza Home Assistant:
 - le rotte nuove: `/api/ha/events`, `/api/ha/devices/{id}/cycles`, `/api/ha/profiles`,
   `/api/ha/profiles/{id}`, `/api/ha/profiles/validate`, `/api/ha/preflight`
   (`tests/test_device_profile.py`, `tests/test_preflight.py`);
+- il percorso generico di onboarding (`POST /api/ha/profiles/{id}/onboard`): dal profilo al
+  dispositivo nel catalogo, alle entità e ai payload di discovery, con un secondo produttore
+  aggiunto come solo dato e senza toccare il codice (`tests/test_onboarding.py`);
 - il gate delle ore tranquille e dell'inibizione, compresi gli esenti e la finestra che attraversa
   la mezzanotte (`tests/test_safety.py`, `tests/test_connectors.py`);
 - lo storico dei cicli, compreso il rifiuto di sovrascrivere un file corrotto

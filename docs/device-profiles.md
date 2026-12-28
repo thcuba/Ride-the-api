@@ -60,7 +60,10 @@ that.
   must be present. Bounds are dotted numeric versions compared numerically (`1.10` is newer than
   `1.9`). A firmware reported by a device that is outside the range — or not a dotted numeric
   version — does not match; the profile still loads, because reporting the mismatch is the job of
-  the reviewer and of the onboarding result, not of the loader.
+  the reviewer and of the onboarding result, not of the loader. Onboarding
+  (`POST /api/ha/profiles/{id}/onboard?firmware_version=1.4.2`) returns
+  `firmware: {"reported": ..., "range": {...}, "matches": true|false|null}`; `matches` is `null`
+  when no version was supplied or the profile declares no range.
 
 ### `capabilities`
 
@@ -120,7 +123,23 @@ curl -s -H "X-API-Key: $RIDE_API_KEY" http://ride-the-api.local:8911/api/ha/prof
 # check a profile before you install it
 curl -s -X POST -H "X-API-Key: $RIDE_API_KEY" -H "Content-Type: application/json" \
   -d @my-device.json http://ride-the-api.local:8911/api/ha/profiles/validate
+
+# onboard an installed profile: catalog + entities + discovery preview, no broker involved
+curl -s -X POST -H "X-API-Key: $RIDE_API_KEY" \
+  http://ride-the-api.local:8911/api/ha/profiles/mova-dreame/onboard
+
+# the same, also publishing the discovery payloads to the configured MQTT broker
+curl -s -X POST -H "X-API-Key: $RIDE_API_KEY" \
+  "http://ride-the-api.local:8911/api/ha/profiles/mova-dreame/onboard?publish=true&firmware_version=1.4.2"
 ```
+
+Onboarding is the step that turns a reviewed profile into a device the hub can use: the catalog
+registers the device (and its declared safety rule), the entity model derives the Home Assistant
+entities from the profile's capabilities, and the MQTT discovery payloads are built from those
+entities. Without `publish=true` nothing leaves the process — the response is the preview. An
+existing command handler on the same device is preserved, so re-onboarding never turns a
+commandable device read-only; with no handler the device still exists and its commands answer
+`no_handler`.
 
 `validate` answers with the parsed profile or with the reason it was rejected, and never writes
 anything. A rejected profile comes back as HTTP 422 with `reason` plus an `errors` list — one entry
@@ -164,7 +183,10 @@ connectors:
 3. Install it with `POST /api/ha/profiles` (body: the profile JSON), or drop it in
    `core/device_profiles/` for a shipped profile.
 4. `GET /api/ha/preflight?only=profiles` — it should be counted, and its checks should run.
-5. Point a connector at it with `profile_id`.
+5. `POST /api/ha/profiles/{id}/onboard` — the device enters the catalog with its entities and
+   discovery payloads; add `?publish=true` to send the discovery to the configured broker.
+6. Point a connector at it with `profile_id` (or attach a handler through the connector) if the
+   device needs to accept commands.
 
 If the device's protocol is not one of the shipped connectors, that is the one part that still
 needs code: a connector, registered under its own name. The profile then describes the device, and
