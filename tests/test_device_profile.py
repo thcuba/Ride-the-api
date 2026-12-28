@@ -399,3 +399,48 @@ def test_the_gate_lets_an_exempt_command_through_an_inhibit() -> None:
 
 def test_the_gate_passes_a_device_with_no_rule() -> None:
     assert SafetyGate().check("nothing", {"value": 1}) == {"value": 1}
+
+
+def test_two_commands_constraining_the_same_key_keep_their_own_rules() -> None:
+    """Due comandi sullo stesso campo non si sovrascrivono nel gate unico del dispositivo."""
+    profile = _profile(
+        commands={
+            "set_mode": {"safety": {"name": "mode", "choices": {"value": ["cool", "auto"]}}},
+            "set_level": {"safety": {"name": "level", "ranges": {"value": (0, 3)}}},
+        }
+    )
+    rule = profile.combined_rule()
+    assert rule is not None
+
+    assert check({"value": "cool"}, rule, command="set_mode") == {"value": "cool"}
+    with pytest.raises(CommandDenied, match="not in"):
+        check({"value": 2}, rule, command="set_mode")
+    assert check({"value": 3}, rule, command="set_level") == {"value": 3}
+    with pytest.raises(CommandDenied, match="not in"):
+        check({"value": 3}, rule, command="set_mode")
+    with pytest.raises(CommandDenied, match="outside"):
+        check({"value": 9}, rule, command="set_level")
+
+
+def test_a_profile_choice_rule_survives_being_checked_more_than_once() -> None:
+    """La lista di scelte di un profilo e' riutilizzabile, non un iteratore a un solo uso."""
+    profile = _profile(
+        commands={"set_mode": {"safety": {"name": "mode", "choices": {"value": ["cool", "auto"]}}}}
+    )
+    rule = profile.combined_rule()
+    assert rule is not None
+    assert rule.commands["set_mode"].choices == {"value": ["cool", "auto"]}
+
+    for _ in range(3):
+        assert check({"value": "cool"}, rule, command="set_mode") == {"value": "cool"}
+    assert profile.to_dict()["commands"]["set_mode"]["safety"]["choices"] == {
+        "value": ["cool", "auto"]
+    }
+
+
+def test_exempt_on_a_command_without_a_safety_block_is_honoured() -> None:
+    profile = _profile(commands={"reset": {"exempt": True}})
+    rule = profile.combined_rule()
+    assert rule is not None
+    assert rule.is_exempt("reset")
+    assert rule.commands["reset"].is_exempt("reset")

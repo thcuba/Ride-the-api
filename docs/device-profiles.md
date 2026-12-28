@@ -89,9 +89,11 @@ profile never contains code. Three flags matter:
 - **`safety`** — a declarative rule (`core/safety.py`): allowed keys, required keys, ranges,
   choices, forbidden values, maximum depth.
 
-The catalog's gate is one rule per device, so the per-command rules are folded into a single device
-rule by `DeviceProfile.combined_rule()`. The exempt set is the union of every command's `exempt`
-flag plus the built-in `DEFAULT_EXEMPT`.
+The catalog's gate is one rule per device, so `DeviceProfile.combined_rule()` produces one
+device-wide rule that keeps the device-level concerns (quiet hours, inhibit flag, the exempt set)
+and dispatches parameter checks to the per-command rule named by the command being validated. The
+exempt set is the union of every command's `exempt` flag plus the built-in `DEFAULT_EXEMPT`, and a
+command marked `exempt: true` without its own `safety` block is exempt too.
 
 ### `cycles`
 
@@ -187,6 +189,11 @@ connectors:
    discovery payloads; add `?publish=true` to send the discovery to the configured broker.
 6. Point a connector at it with `profile_id` (or attach a handler through the connector) if the
    device needs to accept commands.
+
+If the device speaks JSON over MQTT in the dialect described in [connectors](connectors.md), no
+new code is needed at all: the
+`jsonmqtt` connector reads any profile through `profile_id`, and the shipped generic example works
+with a `connectors.jsonmqtt` configuration alone (see [connectors](connectors.md)).
 
 If the device's protocol is not one of the shipped connectors, that is the one part that still
 needs code: a connector, registered under its own name. The profile then describes the device, and

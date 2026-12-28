@@ -1759,7 +1759,9 @@ An unreadable or invalid file appears in `errors` and does not hide the other pr
 ### Profile Detail: `GET /api/ha/profiles/{profile_id}`
 
 Returns the profile plus the safety rule derived from it (`combined_rule()`), or `404`
-`{"error": "unknown profile"}`.
+`{"error": "unknown profile"}`. The top-level rule carries the device-wide quiet hours, inhibit
+key and exempt set; parameter constraints (ranges, choices, required keys) live in its per-command
+`commands` table, one entry per command that declares a `safety` rule.
 
 ### Validate Profile: `POST /api/ha/profiles/validate`
 

@@ -260,50 +260,35 @@ class DeviceProfile(BaseModel):
         for name, spec in self.commands.items():
             rule = spec.safety
             if rule is None:
-                rule = SafetyRule(name=f"{self.id}:{name}", exempt=set(DEFAULT_EXEMPT))
+                exempt = set(DEFAULT_EXEMPT) | ({name} if spec.exempt else set())
+                rule = SafetyRule(name=f"{self.id}:{name}", exempt=exempt)
             rules[name] = rule
         return rules
 
     def combined_rule(self) -> SafetyRule | None:
         """One rule for the whole device, for the catalog's single-rule-per-device gate.
 
-        The catalog applies one rule per device, so the profile's per-command rules are merged
-        into the union of what they allow. A command that declares nothing contributes nothing,
-        which is the same as today's behaviour for an undeclared device.
+        The gate applies one rule per device. A device-wide rule keeps the *when* (quiet
+        hours, inhibit key, exempt set) and dispatches the *what* (ranges, choices,
+        required, forbidden keys) to the per-command entry, so two commands constraining
+        the same key never overwrite each other.
         """
-        rules = [rule for rule in self.safety_rules().values() if rule is not None]
-        if not rules:
+        commands = self.safety_rules()
+        if not commands:
             return None
-        allowed: set[str] | None = set()
-        required: set[str] = set()
-        ranges: dict[str, tuple[float, float]] = {}
-        choices: dict[str, Any] = {}
-        forbidden: set[str] = set()
         exempt: set[str] = set()
         quiet_hours: str | None = None
         inhibit_key: str | None = None
-        for rule in rules:
-            if rule.allowed_keys is None:
-                allowed = None
-            elif allowed is not None:
-                allowed |= set(rule.allowed_keys)
-            required |= set(rule.required_keys)
-            ranges.update(rule.ranges)
-            choices.update(rule.choices)
-            forbidden |= set(rule.forbidden)
+        for rule in commands.values():
             exempt |= set(rule.exempt)
             quiet_hours = quiet_hours or rule.quiet_hours
             inhibit_key = inhibit_key or rule.inhibit_key
         return SafetyRule(
             name=f"{self.id}:profile",
-            allowed_keys=allowed,
-            required_keys=required,
-            ranges=ranges,
-            choices=choices,
-            forbidden=forbidden,
             quiet_hours=quiet_hours,
             inhibit_key=inhibit_key,
             exempt=exempt,
+            commands=commands,
         )
 
     def to_dict(self) -> dict[str, Any]:

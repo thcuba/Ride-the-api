@@ -61,6 +61,7 @@ Live verification is not decoration: it found defects the suite could not.
 - A run against **one named physical device and firmware version**: DNS interception of a real
   device, its own certificate handling and retry logic, and its behaviour across a real reboot.
 - Pattern extraction by a **real LLM** from real vendor traffic, end to end.
+- The generic **JSON-over-MQTT connector** (`jsonmqtt`) and profile onboarding end to end: verified only against a fake client and an embedded broker, never on real hardware.
 - A container recreation with the shipped `deploy/` compose file (the restart case is covered
   by rebuilding the database manager on the same directory, not by Docker).
 
