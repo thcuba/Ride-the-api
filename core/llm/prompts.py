@@ -104,6 +104,75 @@ def build_params_prompt(template: str, context: dict) -> str:
     return prompt
 
 
+_DRAFT_CANONICAL_KEYS = (
+    "power, temp_target, temp_current, temp_outdoor, humidity, power_watts, energy, mode, "
+    "fan_speed, swing_mode, battery, status, position, brightness, speed, air_quality"
+)
+_DRAFT_CAPABILITIES = (
+    "temperature_control, humidity_control, mode_control, fan_speed_control, swing_control, "
+    "power_monitoring, outdoor_temp_sensor, indoor_temp_sensor, humidity_sensor, "
+    "air_quality_sensor, scheduling, energy_reporting, self_clean, heat_recovery, zone_control, "
+    "cleaning_control, battery_monitoring, cycle_history, vacuum, mop, dock_control, "
+    "cover_control, light_control, media_control, lock_control, camera, position, battery, "
+    "generic"
+)
+_DRAFT_SAMPLE_LIMIT = 40
+_DRAFT_TEXT_LIMIT = 8000
+
+
+def _redacted_samples(samples: Any) -> list[Any]:  # noqa: ANN401
+    if not isinstance(samples, list):
+        return []
+    cleaned: list[Any] = []
+    for sample in samples[:_DRAFT_SAMPLE_LIMIT]:
+        redacted = redact_body(sample)
+        if isinstance(sample, dict) and ("request" in sample or "response" in sample):
+            redacted = {
+                key: redact_body(value) if key in ("request", "response") else value
+                for key, value in sample.items()
+            }
+        cleaned.append(redacted)
+    return cleaned
+
+
+def build_profile_draft_prompt(
+    meta: dict,
+    mapping: dict,
+    samples: list[Any],
+    observed: dict | None = None,
+) -> str:
+    """Prompt asking the LLM to propose profile fields for already-observed traffic."""
+    redacted_meta = redact_body(meta if isinstance(meta, dict) else {})
+    redacted_mapping = redact_body(mapping if isinstance(mapping, dict) else {})
+    redacted_samples = _redacted_samples(samples)
+    observed_text = json.dumps(observed or {}, default=str, indent=2)[:_DRAFT_TEXT_LIMIT]
+    return (
+        "You draft a candidate device profile for a JSON-over-MQTT device.\n"
+        "The traffic and the identifier mapping below were already observed; they were\n"
+        "redacted of credentials before being shown to you. A deterministic rules pass\n"
+        "produced the 'OBSERVED DRAFT' below. Fill only what the rules could not infer,\n"
+        "and never invent identifiers, handlers or values that are not present in the\n"
+        "traffic or mapping. Every state_map value and every command handler must name\n"
+        "a property or action that actually appears in the observations.\n\n"
+        f"CANONICAL STATE KEYS: {_DRAFT_CANONICAL_KEYS}\n"
+        f"ALLOWED CAPABILITIES: {_DRAFT_CAPABILITIES}\n\n"
+        f"META:\n{json.dumps(redacted_meta, default=str)[:4000]}\n\n"
+        f"MAPPING:\n{json.dumps(redacted_mapping, default=str)[:4000]}\n\n"
+        f"OBSERVED DRAFT:\n{observed_text}\n\n"
+        f"REDACTED SAMPLES:\n"
+        f"{json.dumps(redacted_samples, default=str)[:_DRAFT_TEXT_LIMIT]}\n\n"
+        "Answer with ONLY a JSON object with any of these optional keys:\n"
+        '{"name": "<short>", "vendor": "<vendor>", "model": "<model>", '
+        '"capabilities": ["<allowed capability>"], '
+        '"state_map": {"<canonical key>": "<observed wire property name>"}, '
+        '"commands": {"<command>": {"handler": "<set:siid:piid or observed action name>", '
+        '"deferrable": true, "exempt": false, '
+        '"safety": {"name": "<rule name>", "ranges": {"value": [0, 3]}}}}}, '
+        '"cycles": {"program_key": "mode", "outcome_key": "status", '
+        '"energy_key": "energy", "event_kind": "cycle_done"}}'
+    )
+
+
 def get_default_db_schema(vendor: str) -> str:
     """Get default database schema reference for prompt grounding."""
     return f"""
@@ -137,6 +206,7 @@ def get_recent_patterns(
 __all__ = [
     "build_decipher_prompt",
     "build_params_prompt",
+    "build_profile_draft_prompt",
     "build_validation_prompt",
     "get_default_db_schema",
     "get_recent_patterns",

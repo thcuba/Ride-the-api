@@ -180,7 +180,9 @@ connectors:
 
 ## Adding a device
 
-1. Write the JSON. Start from the closest existing profile; give it an `id` and a `version`.
+1. Write the JSON, or seed it from observed traffic with `POST /api/ha/profiles/draft`
+   (`{"meta": {...}, "mapping": {...}, "samples": [...], "use_llm": false}`; returns a proposal
+   and writes nothing). Start from the closest existing profile; give it an `id` and a `version`.
 2. `POST /api/ha/profiles/validate` until it is accepted.
 3. Install it with `POST /api/ha/profiles` (body: the profile JSON), or drop it in
    `core/device_profiles/` for a shipped profile.

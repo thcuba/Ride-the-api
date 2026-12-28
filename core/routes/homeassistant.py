@@ -350,6 +350,112 @@ async def validate_profile(request: Request) -> JSONResponse:
     return JSONResponse({"valid": True, "profile": profile.to_dict()})
 
 
+def _draft_error(
+    reason: str, status_code: int, errors: list[dict[str, str]] | None = None
+) -> JSONResponse:
+    return JSONResponse(
+        {"valid": False, "reason": reason, "errors": errors or [], "installed": False},
+        status_code=status_code,
+    )
+
+
+def _parse_draft_body(  # noqa: PLR0911
+    body: Any,
+) -> tuple[dict[str, Any], dict[str, Any], list[Any], bool, str | None] | JSONResponse:
+    """Extract and shape-check the draft request fields (CodeQL: never echo input back)."""
+    meta = body.get("meta", {})
+    mapping = body.get("mapping", {})
+    samples = body.get("samples", [])
+    if not isinstance(meta, dict):
+        return _draft_error("meta must be an object", 400)
+    if not isinstance(mapping, dict):
+        return _draft_error("mapping must be an object", 400)
+    if not isinstance(samples, list):
+        return _draft_error("samples must be a list", 400)
+    if any(not isinstance(sample, dict) for sample in samples):
+        return _draft_error("every sample must be an object", 400)
+    use_llm = body.get("use_llm", False)
+    if not isinstance(use_llm, bool):
+        return _draft_error("use_llm must be a boolean", 400)
+    profile = body.get("profile")
+    if profile is not None and not isinstance(profile, str):
+        return _draft_error("profile must be a string", 400)
+    return meta, mapping, samples, use_llm, profile.strip() if profile else None
+
+
+async def _llm_draft_fields(
+    meta: dict[str, Any],
+    mapping: dict[str, Any],
+    samples: list[Any],
+    preferred: str | None,
+) -> tuple[dict[str, Any] | None, str | None, JSONResponse | None]:
+    """Ask the configured LLM for draft fields; raw provider errors stay in the log."""
+    from core import server  # noqa: PLC0415
+    from core.llm.parser import _parse_llm_json  # noqa: PLC0415
+    from core.llm.prompts import build_profile_draft_prompt  # noqa: PLC0415
+
+    service = getattr(server, "llm_decipher_service", None)
+    if not service:
+        return None, None, _draft_error("Service not ready", 503)
+    if not service.is_enabled():
+        return None, None, _draft_error("LLM deciphering is disabled", 409)
+    if not service.available_profiles(preferred):
+        return None, None, _draft_error("no enabled LLM profile", 409)
+    prompt = build_profile_draft_prompt(meta, mapping, samples, observed=None)
+    result = await service.call_profile_chain(prompt=prompt, preferred=preferred)
+    if not result.get("success"):
+        logger.warning("LLM profile draft failed: %s", result.get("error", ""))
+        return None, None, _draft_error("LLM draft failed", 502)
+    llm_fields = _parse_llm_json(result.get("content", ""))
+    if llm_fields is None:
+        logger.warning("LLM profile draft was not a JSON object")
+        return None, None, _draft_error("LLM returned an unparseable draft", 502)
+    used_profile = result.get("profile")
+    return llm_fields, used_profile if isinstance(used_profile, str) else None, None
+
+
+@router.post("/api/ha/profiles/draft")
+async def draft_profile_route(request: Request) -> JSONResponse:
+    """Progetta un profilo candidato dal traffico osservato, senza scrivere niente su disco.
+
+    Le regole deterministiche leggono gli stessi payload che capisce il connettore
+    JSON-over-MQTT; con ``use_llm: true`` un LLM propone i campi che le regole non hanno
+    saputo dedurre. Il risultato e' una proposta da rivedere: l'installazione resta
+    l'atto esplicito ``POST /api/ha/profiles``, e nessun percorso di draft scrive file,
+    registra dispositivi o pubblica discovery.
+    """
+    from core.profile_draft import draft_profile  # noqa: PLC0415
+
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - un corpo illeggibile e' un errore del chiamante
+        return _draft_error("body is not valid JSON", 400)
+    if not isinstance(body, dict):
+        return _draft_error("body must be a JSON object", 400)
+    parsed = _parse_draft_body(body)
+    if isinstance(parsed, JSONResponse):
+        return parsed
+    meta, mapping, samples, use_llm, preferred = parsed
+
+    llm_fields: dict[str, Any] | None = None
+    llm_profile: str | None = None
+    if use_llm:
+        llm_fields, llm_profile, error = await _llm_draft_fields(meta, mapping, samples, preferred)
+        if error is not None:
+            return error
+
+    result = draft_profile(
+        meta=meta,
+        mapping=mapping,
+        samples=samples,
+        llm_fields=llm_fields,
+        llm_profile=llm_profile,
+    )
+    if result["valid"]:
+        return JSONResponse(result)
+    return JSONResponse({**result, "reason": "draft does not validate"}, status_code=422)
+
+
 @router.post("/api/ha/profiles")
 async def install_profile(request: Request) -> JSONResponse:
     """Installa un profilo gia' validato e rivisto nel direttorio locale dei profili.

@@ -79,8 +79,24 @@ declared `set_mode` and `set_fan_speed` values). An unknown id answers 404
 
 ## 2. Validate a profile you wrote
 
-Start from the closest existing profile; see [device profiles](device-profiles.md). Validation
-never writes anything and returns the same parsed profile the loader will use:
+Start from the closest existing profile; see [device profiles](device-profiles.md).
+
+If you have captured traffic, you can seed a draft first instead of writing the JSON by hand:
+
+```sh
+curl -s -X POST -H "X-API-Key: $RIDE_API_KEY" -H "Content-Type: application/json" \
+  -d '{"meta": {"id": "example-air-quality-station"}, "mapping": {}, "samples": [], "use_llm": false}' \
+  "$BASE/api/ha/profiles/draft"
+```
+
+The route returns `{"draft": {...}, "valid": ..., "errors": [...], "warnings": [...],
+"provenance": {...}, "installed": false}` and never writes, installs or registers anything.
+Samples are decoded payloads in the dialect described in [connectors](connectors.md). With
+`"use_llm": true` a configured LLM proposes the parts the deterministic rules could not infer;
+its fields are merged only where safe (`provenance.llm_fields` says which ones). A draft is a
+proposal to review, not an installed profile: installation stays step 3.
+
+Validation never writes anything and returns the same parsed profile the loader will use:
 
 ```sh
 curl -s -X POST -H "X-API-Key: $RIDE_API_KEY" -H "Content-Type: application/json" \
